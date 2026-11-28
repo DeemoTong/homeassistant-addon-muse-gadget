@@ -15,7 +15,7 @@ This repository provides Home Assistant OS add-ons for integrating **Meta Muse**
 ## Key Features
 
 - **Automatic Chat Welcome Announcement:** Automatically introduces Home Assistant into your Meta Muse mobile chat upon connecting, priming Muse's LLM with your room and entity counts.
-- **Native Smart Home Tool Calling:** Exposes typed tools (`homeassistant.call_service`, `homeassistant.get_state`, `homeassistant.list_states`, `homeassistant.list_areas`, `homeassistant.get_area_devices`, `homeassistant.get_energy`, `homeassistant.notify_muse`, `homeassistant.render_template`) directly to your Muse agent in the cloud.
+- **Native Smart Home Tool Calling:** Exposes typed tools (`homeassistant.call_service`, `homeassistant.get_state`, `homeassistant.list_states`, `homeassistant.list_areas`, `homeassistant.get_area_devices`, `homeassistant.get_energy`, `homeassistant.notify_muse`, `homeassistant.render_template`, `homeassistant.get_history`, `homeassistant.search_entities`) directly to your Muse agent in the cloud.
 - **Area & Room Intelligence:** Query rooms, inspect devices by area, and control entire rooms in a single command (*"Turn off all lights in the living room"*).
 - **Proactive Push Notifications (`notify.muse`):** Allows Home Assistant automations to send proactive natural-language updates straight to Meta Muse chat via local HTTP webhook (`POST /notify` on port 8099) or CLI (`muse-notify`).
 - **Energy & Power Telemetry:** Real-time visibility into home power draw, solar production, and battery levels.

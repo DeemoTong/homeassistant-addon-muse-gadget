@@ -6,18 +6,26 @@ Provides deep integration between Meta Muse and Home Assistant:
 - Smart pagination & area filtering in homeassistant.list_states
 - Energy & Power Telemetry: homeassistant.get_energy
 - Proactive notifications: homeassistant.notify_muse and built-in HTTP webhook on port 8099
+- History: homeassistant.get_history
+- Fuzzy entity lookup: homeassistant.search_entities
+- Domain/service scoping via the allowed_domains / blocked_domains / blocked_services options
 - Automatic chat introduction upon connection
 """
 
 from __future__ import annotations
 
 import asyncio
+import difflib
+import hmac
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from musegadget.executor import COMMAND_SPECS, Executor, error, ok
@@ -33,6 +41,80 @@ _active_session: Any = None
 _area_cache: list[dict] | None = None
 _area_cache_time: float = 0.0
 AREA_CACHE_TTL_S = 120.0
+
+# Add-on version, injected by the Supervisor at image build time (BUILD_VERSION).
+ADDON_VERSION = os.environ.get("MUSE_ADDON_VERSION", "dev")
+
+# Service-call keys that select what a service acts on. Home Assistant's REST
+# API takes these at the top level of the service data; it has no "target" key.
+TARGET_KEYS = ("entity_id", "area_id", "device_id", "floor_id", "label_id")
+
+ENTITY_ID_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+
+# Scoping defaults, used when the add-on options do not override them.
+DEFAULT_BLOCKED_DOMAINS = ("lock", "alarm_control_panel", "hassio")
+DEFAULT_BLOCKED_SERVICES = ("homeassistant.stop", "homeassistant.restart")
+
+MAX_NOTIFY_BODY_BYTES = 65536
+
+
+def _csv_env(name: str, default: tuple[str, ...] = ()) -> set[str]:
+    """Read a comma-separated option from the environment (unset -> default)."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return set(default)
+    return {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def _domain_of(entity_id: Any) -> str:
+    return str(entity_id).split(".", 1)[0].strip().lower()
+
+
+def domain_visible(domain: str) -> bool:
+    """Whether Muse may see entities of this domain (allowed_domains option)."""
+    allowed = _csv_env("MUSE_ALLOWED_DOMAINS")
+    return not allowed or domain.lower() in allowed
+
+
+def _visible_states(states: list) -> list:
+    if not _csv_env("MUSE_ALLOWED_DOMAINS"):
+        return states
+    return [s for s in states if domain_visible(_domain_of(s.get("entity_id", "")))]
+
+
+def _as_list(value: Any) -> list[str]:
+    """Normalize an entity_id/area_id value (string, CSV string or list) to a list."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    if isinstance(value, (list, tuple, set)):
+        return [str(part).strip() for part in value if str(part).strip()]
+    return [str(value)]
+
+
+def service_call_denied(domain: str, service: str, service_data: dict) -> str | None:
+    """Return a refusal message if scoping options forbid this service call."""
+    domain = domain.lower()
+    service = service.lower()
+    allowed = _csv_env("MUSE_ALLOWED_DOMAINS")
+    blocked = _csv_env("MUSE_BLOCKED_DOMAINS", DEFAULT_BLOCKED_DOMAINS)
+    blocked_services = _csv_env("MUSE_BLOCKED_SERVICES", DEFAULT_BLOCKED_SERVICES)
+    hint = " Change the Muse Gadget add-on configuration to permit it."
+
+    if f"{domain}.{service}" in blocked_services:
+        return f"Service '{domain}.{service}' is blocked by the add-on configuration.{hint}"
+
+    # 'homeassistant' holds the generic turn_on/turn_off/toggle services; the
+    # entities they act on are checked below.
+    domains = [domain] if domain != "homeassistant" else []
+    domains += [_domain_of(e) for e in _as_list(service_data.get("entity_id")) if "." in e]
+    for d in domains:
+        if d in blocked:
+            return f"Domain '{d}' is blocked by the add-on configuration.{hint}"
+        if allowed and d not in allowed:
+            return f"Domain '{d}' is not in the add-on's allowed_domains list.{hint}"
+    return None
 
 
 def ha_api_call(endpoint: str, method: str = "GET", data: dict | None = None) -> Any:
@@ -120,42 +202,48 @@ def get_areas_registry(force_refresh: bool = False) -> list[dict]:
     return _area_cache or []
 
 
+def _norm(text: Any) -> str:
+    return re.sub(r"[\s_.\-]+", " ", str(text).lower()).strip()
+
+
+def match_areas(area_query: str) -> list[dict]:
+    """Return candidate areas for a query: one exact match, or every partial match."""
+    if not area_query or not str(area_query).strip():
+        return []
+    q = _norm(area_query)
+
+    def _search(areas: list[dict]) -> list[dict]:
+        exact = [a for a in areas if q in (_norm(a.get("area_id", "")), _norm(a.get("name", "")))]
+        if exact:
+            return exact[:1]
+        return [a for a in areas if q in _norm(a.get("name", "")) or q in _norm(a.get("area_id", ""))]
+
+    found = _search(get_areas_registry())
+    if not found:
+        # The area may have been created since the cache was filled.
+        found = _search(get_areas_registry(force_refresh=True))
+    return found
+
+
 def resolve_area(area_query: str) -> dict | None:
-    """Find an area by area_id or friendly name (case-insensitive with partial matching)."""
-    if not area_query:
-        return None
-    q = area_query.strip().lower()
+    """Find an area by area_id or friendly name (case-insensitive).
 
-    areas = get_areas_registry()
-    # 1. Exact match on area_id
-    for a in areas:
-        if str(a.get("area_id", "")).lower() == q:
-            return a
-    # 2. Exact match on friendly name
-    for a in areas:
-        if str(a.get("name", "")).lower() == q:
-            return a
-    # 3. Match normalized name (e.g. "living_room" vs "living room")
-    q_norm = q.replace("_", " ")
-    for a in areas:
-        if str(a.get("name", "")).lower() == q_norm:
-            return a
-        if str(a.get("area_id", "")).lower() == q.replace(" ", "_"):
-            return a
-    # 4. Substring match
-    for a in areas:
-        if q in str(a.get("name", "")).lower() or q in str(a.get("area_id", "")).lower():
-            return a
+    A partial name is accepted only when it identifies exactly one area, so a
+    vague query such as "bed" never silently picks the first bedroom.
+    """
+    found = match_areas(area_query)
+    return found[0] if len(found) == 1 else None
 
-    # Refresh cache once if not matched
-    areas = get_areas_registry(force_refresh=True)
-    for a in areas:
-        if str(a.get("area_id", "")).lower() == q or str(a.get("name", "")).lower() == q:
-            return a
-        if q in str(a.get("name", "")).lower() or q in str(a.get("area_id", "")).lower():
-            return a
 
-    return None
+def area_lookup_error(area_query: str) -> str:
+    """Explain why resolve_area() returned nothing for this query."""
+    found = match_areas(area_query)
+    if len(found) > 1:
+        names = ", ".join(sorted(str(a.get("name") or a.get("area_id")) for a in found))
+        return f"Area '{area_query}' is ambiguous; it matches: {names}. Ask which one is meant."
+    known = ", ".join(sorted(str(a.get("name") or a.get("area_id")) for a in get_areas_registry()))
+    suffix = f" Known areas: {known}." if known else ""
+    return f"Area '{area_query}' was not found in Home Assistant.{suffix}"
 
 
 def query_energy_telemetry() -> dict:
@@ -167,9 +255,10 @@ def query_energy_telemetry() -> dict:
         return {"error": f"Unexpected states response: {states}"}
 
     metrics = []
-    power_terms = {"power", "energy", "solar", "battery", "consumption", "grid", "voltage", "current"}
+    energy_classes = {"power", "energy", "battery", "voltage", "current", "apparent_power", "energy_storage"}
+    energy_units = {"W", "kW", "MW", "Wh", "kWh", "MWh", "VA", "kVA"}
 
-    for s in states:
+    for s in _visible_states(states):
         eid = str(s.get("entity_id", ""))
         if not eid.startswith("sensor."):
             continue
@@ -177,13 +266,9 @@ def query_energy_telemetry() -> dict:
         dclass = str(attrs.get("device_class", "")).lower()
         unit = str(attrs.get("unit_of_measurement", ""))
 
-        is_telemetry = (
-            dclass in {"power", "energy", "battery"}
-            or unit in {"W", "kW", "kWh", "Wh", "MW", "MWh", "V", "A", "%"}
-            or any(term in eid.lower() for term in power_terms)
-        )
-
-        if is_telemetry:
+        # Classify on what the sensor measures, not on its name: matching "%"
+        # or words like "current" pulled in humidity and unrelated sensors.
+        if dclass in energy_classes or unit in energy_units:
             metrics.append({
                 "entity_id": eid,
                 "friendly_name": attrs.get("friendly_name", eid),
@@ -209,6 +294,103 @@ def query_energy_telemetry() -> dict:
         "count": len(metrics),
         "metrics": metrics[:60],  # Keep compact to fit well under 96 KiB
     }
+
+
+def query_history(entity_id: str, hours: float, limit: int) -> dict:
+    """Fetch recent state changes for one entity from the recorder."""
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(hours=hours)
+    query = urllib.parse.urlencode({"filter_entity_id": entity_id, "end_time": now.isoformat()})
+    endpoint = (
+        f"history/period/{urllib.parse.quote(start.isoformat())}"
+        f"?{query}&minimal_response&no_attributes"
+    )
+    res = ha_api_call(endpoint, method="GET")
+    if isinstance(res, dict) and "error" in res:
+        return res
+    if not isinstance(res, list):
+        return {"error": f"Unexpected history response: {res}"}
+
+    rows = res[0] if res and isinstance(res[0], list) else []
+    changes = [
+        {"state": r.get("state"), "at": r.get("last_changed") or r.get("last_updated")}
+        for r in rows
+        if isinstance(r, dict)
+    ]
+    total = len(changes)
+    # The first row is the state at the start of the window, not a change.
+    return {
+        "entity_id": entity_id,
+        "hours": hours,
+        "total_changes": max(total - 1, 0),
+        "truncated": total > limit,
+        "changes": changes[-limit:],  # most recent last
+    }
+
+
+def search_entities(states: list, query: str, limit: int = 10) -> list[dict]:
+    """Rank entities by how well their name, ID or area matches a free-text query."""
+    q = _norm(query)
+    tokens = q.split()
+    if not tokens:
+        return []
+
+    area_of: dict[str, str] = {}
+    for a in get_areas_registry():
+        for eid in a.get("entities", []):
+            area_of[eid] = str(a.get("name") or a.get("area_id") or "")
+
+    ranked = []
+    for s in states:
+        eid = str(s.get("entity_id", ""))
+        if "." not in eid:
+            continue
+        domain, object_id = eid.split(".", 1)
+        attrs = s.get("attributes", {})
+        name = _norm(attrs.get("friendly_name", ""))
+        oid = _norm(object_id)
+        area = area_of.get(eid, "")
+        haystack = f"{name} {oid} {_norm(area)} {domain}"
+
+        if q in (name, oid):
+            score = 1.0
+        else:
+            token_hits = sum(1 for t in tokens if t in haystack) / len(tokens)
+            ratio = max(
+                difflib.SequenceMatcher(None, q, name).ratio() if name else 0.0,
+                difflib.SequenceMatcher(None, q, oid).ratio(),
+            )
+            score = 0.6 * token_hits + 0.4 * ratio
+            if q in name or q in oid:
+                score = max(score, 0.85)
+        if score < 0.4:
+            continue
+        ranked.append((score, eid, {
+            "entity_id": eid,
+            "friendly_name": attrs.get("friendly_name", eid),
+            "state": s.get("state"),
+            "area": area or None,
+            "score": round(score, 2),
+        }))
+
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    return [item[2] for item in ranked[:limit]]
+
+
+def _http_response(status: bytes, payload: dict) -> bytes:
+    body = json.dumps(payload).encode("utf-8")
+    return (
+        b"HTTP/1.1 " + status
+        + b"\r\nContent-Type: application/json\r\nContent-Length: "
+        + str(len(body)).encode("ascii")
+        + b"\r\nConnection: close\r\n\r\n"
+        + body
+    )
+
+
+def _is_loopback(peer: Any) -> bool:
+    host = peer[0] if isinstance(peer, (tuple, list)) and peer else ""
+    return host in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
 
 async def notify_muse_chat(message: str) -> dict:
@@ -275,6 +457,7 @@ class NotifyHttpServer:
 
             # Read headers
             content_length = 0
+            presented_token = ""
             while True:
                 line = await asyncio.wait_for(reader.readline(), timeout=5.0)
                 if not line or line in (b"\r\n", b"\n"):
@@ -282,17 +465,22 @@ class NotifyHttpServer:
                 header_str = line.decode("utf-8", errors="replace")
                 if ":" in header_str:
                     k, v = header_str.split(":", 1)
-                    if k.strip().lower() == "content-length":
+                    key = k.strip().lower()
+                    if key == "content-length":
                         try:
                             content_length = int(v.strip())
                         except ValueError:
                             content_length = 0
+                    elif key == "x-muse-token":
+                        presented_token = v.strip()
+                    elif key == "authorization" and v.strip().lower().startswith("bearer "):
+                        presented_token = v.strip()[7:].strip()
 
             # GET /health or /status
             if method == "GET" and path in ("/health", "/status"):
                 session = _active_session or (getattr(_current_service, "_current", None) if _current_service else None)
                 connected = session is not None and getattr(session, "registered_at", None) is not None
-                body = json.dumps({"status": "ok", "connected": connected, "version": "1.1.0"}).encode("utf-8")
+                body = json.dumps({"status": "ok", "connected": connected, "version": ADDON_VERSION}).encode("utf-8")
                 resp = (
                     b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
                     + str(len(body)).encode("ascii")
@@ -305,41 +493,50 @@ class NotifyHttpServer:
 
             # POST /notify
             if method == "POST" and path == "/notify":
+                # Requests from outside the container must present the shared
+                # token: a notification is text injected into the Muse agent's
+                # chat, and the agent can control the home.
+                if not _is_loopback(writer.get_extra_info("peername")):
+                    expected = os.environ.get("MUSE_NOTIFY_TOKEN", "")
+                    if not expected or not hmac.compare_digest(
+                        presented_token.encode("utf-8"), expected.encode("utf-8")
+                    ):
+                        writer.write(_http_response(b"401 Unauthorized", {
+                            "ok": False,
+                            "error": "Missing or invalid token. Send 'Authorization: Bearer <notify_token>'.",
+                        }))
+                        await writer.drain()
+                        return
+
+                if content_length > MAX_NOTIFY_BODY_BYTES:
+                    writer.write(_http_response(b"413 Payload Too Large", {
+                        "ok": False,
+                        "error": f"Body exceeds {MAX_NOTIFY_BODY_BYTES} bytes",
+                    }))
+                    await writer.drain()
+                    return
+
                 body_bytes = b""
                 if content_length > 0:
-                    body_bytes = await asyncio.wait_for(
-                        reader.readexactly(min(content_length, 65536)), timeout=5.0
-                    )
+                    body_bytes = await asyncio.wait_for(reader.readexactly(content_length), timeout=5.0)
                 try:
                     payload = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
                 except Exception:
                     payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
 
                 message = payload.get("message")
                 if not message or not isinstance(message, str) or not message.strip():
-                    err_body = json.dumps({"ok": False, "error": "Missing or empty 'message' in JSON body"}).encode("utf-8")
-                    resp = (
-                        b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: "
-                        + str(len(err_body)).encode("ascii")
-                        + b"\r\nConnection: close\r\n\r\n"
-                        + err_body
-                    )
-                    writer.write(resp)
+                    writer.write(_http_response(
+                        b"400 Bad Request", {"ok": False, "error": "Missing or empty 'message' in JSON body"}
+                    ))
                     await writer.drain()
                     return
 
                 res = await notify_muse_chat(message.strip())
                 status_code = b"200 OK" if res.get("ok") else b"503 Service Unavailable"
-                body = json.dumps(res).encode("utf-8")
-                resp = (
-                    b"HTTP/1.1 "
-                    + status_code
-                    + b"\r\nContent-Type: application/json\r\nContent-Length: "
-                    + str(len(body)).encode("ascii")
-                    + b"\r\nConnection: close\r\n\r\n"
-                    + body
-                )
-                writer.write(resp)
+                writer.write(_http_response(status_code, res))
                 await writer.drain()
                 return
 
@@ -367,10 +564,13 @@ async def _send_welcome_announcement(session) -> None:
     """Send an introductory welcome message into the user's Meta Muse chat."""
     await asyncio.sleep(2.0)
     try:
-        states = ha_api_call("states", method="GET")
+        # ha_api_call blocks (urllib); run it off the event loop so the link
+        # session keeps servicing its socket while Home Assistant answers.
+        states = await asyncio.to_thread(ha_api_call, "states", "GET")
         domains = set()
         count = 0
         if isinstance(states, list):
+            states = _visible_states(states)
             count = len(states)
             for s in states:
                 eid = s.get("entity_id", "")
@@ -380,7 +580,7 @@ async def _send_welcome_announcement(session) -> None:
         known = sorted(list(domains & {"light", "switch", "climate", "cover", "scene", "lock", "sensor", "media_player"}))
         domain_str = f" ({', '.join(known)})" if known else ""
 
-        areas = get_areas_registry()
+        areas = await asyncio.to_thread(get_areas_registry)
         area_count = len(areas)
         area_str = f" across {area_count} rooms" if area_count > 0 else ""
 
@@ -427,7 +627,10 @@ def install_ha_tools() -> None:
             },
             "area_id": {
                 "type": "string",
-                "description": "Target an entire room by area name or ID (e.g. 'living_room' or 'Living Room').",
+                "description": (
+                    "Target an entire room by area name or ID (e.g. 'living_room' or 'Living Room'). "
+                    "Must identify exactly one area."
+                ),
             },
             "entity_id": {
                 "type": "string",
@@ -517,13 +720,8 @@ def install_ha_tools() -> None:
             "Query Home Assistant Energy and Power telemetry (solar production, grid consumption, "
             "battery storage, and major power loads)."
         ),
-        "optional": {
-            "domain": {
-                "type": "string",
-                "description": "Optional filter domain, defaults to 'sensor'.",
-            },
-        },
-        "timeout_ms": 10000,
+        "optional": {},
+        "timeout_ms": 15000,
     }
 
     # 7. homeassistant.notify_muse
@@ -550,6 +748,62 @@ def install_ha_tools() -> None:
         "timeout_ms": 10000,
     }
 
+    # 9. homeassistant.get_history
+    COMMAND_SPECS["homeassistant.get_history"] = {
+        "description": (
+            "Get the recent state history of one Home Assistant entity, e.g. to answer "
+            "'when was the garage door last opened?' or 'how warm did the nursery get overnight?'. "
+            "Returns state changes oldest to newest."
+        ),
+        "required": {
+            "entity_id": {
+                "type": "string",
+                "description": "Entity ID, e.g. 'cover.garage_door' or 'sensor.nursery_temperature'.",
+            },
+        },
+        "optional": {
+            "hours": {
+                "type": "number",
+                "description": "How far back to look, in hours (default 24, max 168).",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum number of most-recent state changes to return (1-200, default 50).",
+            },
+        },
+        "timeout_ms": 20000,
+    }
+
+    # 10. homeassistant.search_entities
+    COMMAND_SPECS["homeassistant.search_entities"] = {
+        "description": (
+            "Find entities by a free-text description such as 'desk lamp' or 'garage door'. "
+            "Returns ranked candidates with their room. Use this to pick the right entity_id, "
+            "and ask the user to choose when several candidates score similarly."
+        ),
+        "required": {
+            "query": {
+                "type": "string",
+                "description": "Words describing the device, e.g. 'bedroom lamp' or 'front door sensor'.",
+            },
+        },
+        "optional": {
+            "domain": {
+                "type": "string",
+                "description": "Restrict to one domain, e.g. 'light', 'switch', 'cover'.",
+            },
+            "area": {
+                "type": "string",
+                "description": "Restrict to one room or area by name or ID.",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum number of candidates to return (1-25, default 10).",
+            },
+        },
+        "timeout_ms": 15000,
+    }
+
     original_run = Executor.run
 
     def patched_run(self: Executor, command: str, params: dict, timeout_ms: int | None = None) -> dict:
@@ -563,26 +817,38 @@ def install_ha_tools() -> None:
             if not domain or not service:
                 return error("Both 'domain' and 'service' are required.")
 
-            # Target resolution for room-level control
-            raw_area = params.get("area_id") or service_data.get("area_id")
-            if raw_area:
-                resolved = resolve_area(str(raw_area))
-                area_id = resolved["area_id"] if resolved else str(raw_area)
-                if "target" in params and isinstance(params["target"], dict):
-                    service_data["target"] = {**params["target"], "area_id": area_id}
-                else:
-                    service_data["target"] = {"area_id": area_id}
-                service_data["area_id"] = area_id
+            # Home Assistant's REST API has no "target" key: the selectors go at
+            # the top level of the service data. Flatten every way the caller
+            # may have expressed a target (explicit params win).
+            target: dict = {}
+            for source in (service_data.pop("target", None), params.get("target")):
+                if isinstance(source, dict):
+                    target.update(source)
+            for key in TARGET_KEYS:
+                if params.get(key):
+                    target[key] = params[key]
+            for key in TARGET_KEYS:
+                if target.get(key):
+                    service_data[key] = target[key]
 
-            entity_id = params.get("entity_id")
-            if entity_id and "entity_id" not in service_data:
-                if "target" in service_data and isinstance(service_data["target"], dict):
-                    service_data["target"]["entity_id"] = entity_id
-                else:
-                    service_data["entity_id"] = entity_id
+            # Resolve room names to area IDs; refuse vague or unknown rooms
+            # rather than acting on the wrong one.
+            if service_data.get("area_id"):
+                area_ids = []
+                for raw_area in _as_list(service_data["area_id"]):
+                    resolved = resolve_area(raw_area)
+                    if resolved:
+                        area_ids.append(resolved["area_id"])
+                    elif get_areas_registry():
+                        return error(area_lookup_error(raw_area))
+                    else:
+                        # Area registry unavailable; let Home Assistant validate it.
+                        area_ids.append(raw_area)
+                service_data["area_id"] = area_ids[0] if len(area_ids) == 1 else area_ids
 
-            if "target" in params and isinstance(params["target"], dict):
-                service_data["target"] = {**service_data.get("target", {}), **params["target"]}
+            denied = service_call_denied(domain, service, service_data)
+            if denied:
+                return error(denied)
 
             res = ha_api_call(f"services/{domain}/{service}", method="POST", data=service_data)
             if isinstance(res, dict) and "error" in res:
@@ -593,6 +859,10 @@ def install_ha_tools() -> None:
             entity_id = str(params.get("entity_id", "")).strip()
             if not entity_id:
                 return error("'entity_id' is required.")
+            if not ENTITY_ID_RE.match(entity_id):
+                return error(f"'{entity_id}' is not a valid entity ID (expected e.g. 'light.kitchen').")
+            if not domain_visible(_domain_of(entity_id)):
+                return error(f"Domain '{_domain_of(entity_id)}' is not in the add-on's allowed_domains list.")
 
             res = ha_api_call(f"states/{entity_id}", method="GET")
             if isinstance(res, dict) and "error" in res:
@@ -616,6 +886,7 @@ def install_ha_tools() -> None:
                 return error(states["error"])
             if not isinstance(states, list):
                 return error(f"Unexpected response from Home Assistant: {states}")
+            states = _visible_states(states)
 
             # Filter by area if requested
             if area:
@@ -631,7 +902,7 @@ def install_ha_tools() -> None:
                         "limit": limit,
                         "has_more": False,
                         "entities": [],
-                        "warning": f"Area '{area}' not found in Home Assistant.",
+                        "warning": area_lookup_error(str(area)),
                     })
 
             # Filter by domain if requested
@@ -682,7 +953,7 @@ def install_ha_tools() -> None:
 
             resolved = resolve_area(area_query)
             if not resolved:
-                return error(f"Area '{area_query}' was not found in Home Assistant.")
+                return error(area_lookup_error(area_query))
 
             entity_ids = set(resolved.get("entities", []))
             if domain_filter:
@@ -696,7 +967,7 @@ def install_ha_tools() -> None:
                 return error(f"Unexpected response from Home Assistant: {states}")
 
             items = []
-            for s in states:
+            for s in _visible_states(states):
                 eid = s.get("entity_id", "")
                 if eid in entity_ids:
                     attrs = s.get("attributes", {})
@@ -741,6 +1012,57 @@ def install_ha_tools() -> None:
                     return error(f"Failed to deliver notification to Meta Muse: {exc}")
             else:
                 return error("Internal event loop is not active.")
+
+        if command == "homeassistant.get_history":
+            entity_id = str(params.get("entity_id", "")).strip().lower()
+            if not ENTITY_ID_RE.match(entity_id):
+                return error("'entity_id' is required and must look like 'cover.garage_door'.")
+            if not domain_visible(_domain_of(entity_id)):
+                return error(f"Domain '{_domain_of(entity_id)}' is not in the add-on's allowed_domains list.")
+            try:
+                hours = min(max(float(params.get("hours", 24)), 0.1), 168.0)
+            except (ValueError, TypeError):
+                hours = 24.0
+            try:
+                limit = min(max(int(params.get("limit", 50)), 1), 200)
+            except (ValueError, TypeError):
+                limit = 50
+
+            history = query_history(entity_id, hours, limit)
+            if "error" in history:
+                return error(history["error"])
+            return ok(history)
+
+        if command == "homeassistant.search_entities":
+            query = str(params.get("query", "")).strip()
+            if not query:
+                return error("'query' is required.")
+            try:
+                limit = min(max(int(params.get("limit", 10)), 1), 25)
+            except (ValueError, TypeError):
+                limit = 10
+
+            states = ha_api_call("states", method="GET")
+            if isinstance(states, dict) and "error" in states:
+                return error(states["error"])
+            if not isinstance(states, list):
+                return error(f"Unexpected response from Home Assistant: {states}")
+            states = _visible_states(states)
+
+            domain = params.get("domain")
+            if domain:
+                prefix = f"{str(domain).strip().lower()}."
+                states = [s for s in states if str(s.get("entity_id", "")).startswith(prefix)]
+            area = params.get("area")
+            if area:
+                resolved = resolve_area(str(area))
+                if not resolved:
+                    return error(area_lookup_error(str(area)))
+                in_area = set(resolved.get("entities", []))
+                states = [s for s in states if s.get("entity_id") in in_area]
+
+            matches = search_entities(states, query, limit)
+            return ok({"query": query, "count": len(matches), "matches": matches})
 
         if command == "homeassistant.render_template":
             template_str = params.get("template", "")

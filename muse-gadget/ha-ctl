@@ -12,7 +12,10 @@ case "$ACTION" in
   call)
     DOMAIN="$1"
     SERVICE="$2"
-    DATA="${3:-{}}"
+    # Not "${3:-{}}": bash ends the expansion at the first "}" and appends
+    # the second one to any JSON the caller passes.
+    DATA="${3:-}"
+    [ -n "$DATA" ] || DATA='{}'
     curl -s -X POST \
       -H "Authorization: Bearer $TOKEN" \
       -H "Content-Type: application/json" \
@@ -43,7 +46,7 @@ case "$ACTION" in
     fi
     curl -s -X POST \
       -H "Content-Type: application/json" \
-      -d "{\"message\": \"$MSG\"}" \
+      -d "$(jq -cn --arg message "$MSG" '{message: $message}')" \
       "http://127.0.0.1:8099/notify"
     ;;
   *)

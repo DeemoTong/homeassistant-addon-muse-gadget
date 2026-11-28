@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.2.0
+
+- **Fixes**:
+  - Room-level `homeassistant.call_service` no longer sends a `target` object. Home Assistant's REST API only accepts `area_id` / `entity_id` / `device_id` at the top level of the service data and rejected the old payload with HTTP 400.
+  - `ha-ctl call` no longer appends a stray `}` to the JSON argument, and `ha-ctl notify` now escapes the message properly.
+  - `GET /health` reports the real add-on version instead of a hardcoded `1.1.0`.
+  - The welcome announcement no longer blocks the event loop while querying Home Assistant.
+  - When the pairing window times out, the add-on now actually reopens it instead of exiting.
+  - A partial room name that matches several areas (e.g. "bedroom") now returns an error listing the candidates instead of acting on the first match.
+  - `homeassistant.get_energy` classifies sensors by device class and unit only; humidity sensors and sensors with words like "current" in their ID are no longer reported as energy data.
+- **Security (action required for existing `rest_command` users)**:
+  - `POST /notify` now requires `Authorization: Bearer <token>` (or `X-Muse-Token`) from callers outside the add-on container. Set the new `notify_token` option, or copy the generated token from the add-on log. See the README for the updated `rest_command`.
+  - New `blocked_domains` (default `lock`, `alarm_control_panel`, `hassio`), `blocked_services` (default `homeassistant.stop`, `homeassistant.restart`) and `allowed_domains` options scope what Muse can control. Locks and alarm panels are now blocked unless you remove them from `blocked_domains`.
+- **New tools**:
+  - `homeassistant.get_history`: recent state changes for an entity (up to 7 days).
+  - `homeassistant.search_entities`: fuzzy entity lookup by name, ID and room, returning ranked candidates.
+- **Build**:
+  - The Muse Gadget SDK is pinned to a specific commit (`MUSE_SDK_REF` build arg).
+
+## 1.2.0
+
+- **Fixes**:
+  - Room-level `homeassistant.call_service` no longer sends a `target` object. Home Assistant's REST API only accepts `area_id` / `entity_id` / `device_id` at the top level of the service data and rejected the old payload with HTTP 400.
+  - `ha-ctl call` no longer appends a stray `}` to the JSON argument, and `ha-ctl notify` now escapes the message properly.
+  - `GET /health` reports the real add-on version instead of a hardcoded `1.1.0`.
+  - The welcome announcement no longer blocks the event loop while querying Home Assistant.
+  - When the pairing window times out, the add-on now actually reopens it instead of exiting.
+  - A partial room name that matches several areas (e.g. "bedroom") now returns an error listing the candidates instead of acting on the first match.
+  - `homeassistant.get_energy` classifies sensors by device class and unit only; humidity sensors and sensors with words like "current" in their ID are no longer reported as energy data.
+- **Security (action required for existing `rest_command` users)**:
+  - `POST /notify` now requires `Authorization: Bearer <token>` (or `X-Muse-Token`) from callers outside the add-on container. Set the new `notify_token` option, or copy the generated token from the add-on log. See the README for the updated `rest_command`.
+  - New `blocked_domains` (default `lock`, `alarm_control_panel`, `hassio`), `blocked_services` (default `homeassistant.stop`, `homeassistant.restart`) and `allowed_domains` options scope what Muse can control. Locks and alarm panels are now blocked unless you remove them from `blocked_domains`.
+- **New tools**:
+  - `homeassistant.get_history`: recent state changes for an entity (up to 7 days).
+  - `homeassistant.search_entities`: fuzzy entity lookup by name, ID and room, returning ranked candidates.
+- **Build**:
+  - The Muse Gadget SDK is pinned to a specific commit (`MUSE_SDK_REF` build arg).
+
 ## 1.1.2
 
 - **Content-Type Aware API Response Decoding**:

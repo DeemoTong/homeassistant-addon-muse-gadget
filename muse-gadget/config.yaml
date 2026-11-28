@@ -21,8 +21,24 @@ options:
   ha_url: "http://supervisor/core/api"
   ha_token: ""
   pairing_json: ""
+  notify_token: ""
+  allowed_domains: []
+  blocked_domains:
+    - lock
+    - alarm_control_panel
+    - hassio
+  blocked_services:
+    - homeassistant.stop
+    - homeassistant.restart
 schema:
   sdk_token: str
   ha_url: str?
   ha_token: password?
   pairing_json: password?
+  notify_token: password?
+  allowed_domains:
+    - str
+  blocked_domains:
+    - str
+  blocked_services:
+    - str

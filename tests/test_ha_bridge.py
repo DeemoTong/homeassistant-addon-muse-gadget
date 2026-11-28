@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import sys
 import time
 import unittest
@@ -46,6 +47,8 @@ class TestHaBridgePhase2(unittest.TestCase):
             "homeassistant.get_energy",
             "homeassistant.notify_muse",
             "homeassistant.render_template",
+            "homeassistant.get_history",
+            "homeassistant.search_entities",
         ]
         for tool in expected_tools:
             self.assertIn(tool, COMMAND_SPECS, f"Tool {tool} must be in COMMAND_SPECS")
@@ -116,8 +119,153 @@ class TestHaBridgePhase2(unittest.TestCase):
         mock_api.assert_called_with(
             "services/light/turn_off",
             method="POST",
-            data={"target": {"area_id": "living_room"}, "area_id": "living_room"},
+            data={"area_id": "living_room"},
         )
+
+    @patch("ha_bridge.ha_api_call")
+    def test_call_service_flattens_target(self, mock_api):
+        """The REST API has no 'target' key; selectors must be top-level service data."""
+        ha_bridge._area_cache = [{"area_id": "kitchen", "name": "Kitchen", "entities": []}]
+        ha_bridge._area_cache_time = time.monotonic()
+        mock_api.return_value = []
+
+        res = self.executor.run("homeassistant.call_service", {
+            "domain": "light",
+            "service": "turn_on",
+            "service_data": {"brightness_pct": 80},
+            "target": {"entity_id": "light.desk", "area_id": "Kitchen"},
+        })
+        self.assertTrue(res.get("ok"))
+        mock_api.assert_called_with(
+            "services/light/turn_on",
+            method="POST",
+            data={"brightness_pct": 80, "entity_id": "light.desk", "area_id": "kitchen"},
+        )
+
+    @patch("ha_bridge.ha_api_call")
+    def test_call_service_rejects_ambiguous_area(self, mock_api):
+        """A partial room name matching several areas must not pick one silently."""
+        ha_bridge._area_cache = [
+            {"area_id": "master_bedroom", "name": "Master Bedroom", "entities": []},
+            {"area_id": "guest_bedroom", "name": "Guest Bedroom", "entities": []},
+        ]
+        ha_bridge._area_cache_time = time.monotonic()
+        mock_api.return_value = json.dumps(ha_bridge._area_cache)
+
+        res = self.executor.run("homeassistant.call_service", {
+            "domain": "light", "service": "turn_off", "area_id": "bedroom",
+        })
+        self.assertFalse(res.get("ok"))
+        self.assertIn("ambiguous", json.dumps(res))
+        self.assertFalse(any(c.args and c.args[0].startswith("services/") for c in mock_api.call_args_list))
+
+        # A unique partial name still resolves.
+        res = self.executor.run("homeassistant.call_service", {
+            "domain": "light", "service": "turn_off", "area_id": "guest",
+        })
+        self.assertTrue(res.get("ok"))
+        mock_api.assert_called_with("services/light/turn_off", method="POST", data={"area_id": "guest_bedroom"})
+
+    @patch("ha_bridge.ha_api_call")
+    def test_call_service_scoping(self, mock_api):
+        """Blocked domains/services are refused by default; options can change that."""
+        mock_api.return_value = []
+        run = self.executor.run
+        with patch.dict(os.environ, {}, clear=False):
+            for key in ("MUSE_ALLOWED_DOMAINS", "MUSE_BLOCKED_DOMAINS", "MUSE_BLOCKED_SERVICES"):
+                os.environ.pop(key, None)
+
+            self.assertFalse(run("homeassistant.call_service", {
+                "domain": "lock", "service": "unlock", "entity_id": "lock.front_door"}).get("ok"))
+            self.assertFalse(run("homeassistant.call_service", {
+                "domain": "homeassistant", "service": "restart"}).get("ok"))
+            # Generic service aimed at a blocked entity
+            self.assertFalse(run("homeassistant.call_service", {
+                "domain": "homeassistant", "service": "turn_on",
+                "entity_id": "alarm_control_panel.home"}).get("ok"))
+            mock_api.assert_not_called()
+
+            self.assertTrue(run("homeassistant.call_service", {
+                "domain": "light", "service": "turn_on", "entity_id": "light.desk"}).get("ok"))
+
+            # User clears the block list
+            os.environ["MUSE_BLOCKED_DOMAINS"] = ""
+            self.assertTrue(run("homeassistant.call_service", {
+                "domain": "lock", "service": "lock", "entity_id": "lock.front_door"}).get("ok"))
+
+            # Allow-list restricts control and visibility
+            os.environ["MUSE_ALLOWED_DOMAINS"] = "light, climate"
+            self.assertFalse(run("homeassistant.call_service", {
+                "domain": "switch", "service": "turn_on", "entity_id": "switch.fan"}).get("ok"))
+            self.assertFalse(run("homeassistant.get_state", {"entity_id": "switch.fan"}).get("ok"))
+            mock_api.return_value = [
+                {"entity_id": "light.desk", "state": "on", "attributes": {}},
+                {"entity_id": "switch.fan", "state": "on", "attributes": {}},
+            ]
+            out = run("homeassistant.list_states", {}).get("payload", {})
+            self.assertEqual([e["entity_id"] for e in out["entities"]], ["light.desk"])
+
+    @patch("ha_bridge.ha_api_call")
+    def test_get_state_rejects_malformed_entity_id(self, mock_api):
+        res = self.executor.run("homeassistant.get_state", {"entity_id": "../services"})
+        self.assertFalse(res.get("ok"))
+        mock_api.assert_not_called()
+
+    @patch("ha_bridge.ha_api_call")
+    def test_get_history(self, mock_api):
+        """Verify homeassistant.get_history queries the recorder and trims to the newest changes."""
+        mock_api.return_value = [[
+            {"entity_id": "cover.garage", "state": "closed", "last_changed": "2026-01-01T00:00:00+00:00"},
+            {"state": "open", "last_changed": "2026-01-01T07:30:00+00:00"},
+            {"state": "closed", "last_changed": "2026-01-01T07:45:00+00:00"},
+        ]]
+        res = self.executor.run("homeassistant.get_history", {"entity_id": "cover.garage", "hours": 12, "limit": 2})
+        self.assertTrue(res.get("ok"))
+        out = res.get("payload", {})
+        self.assertEqual(out["total_changes"], 2)
+        self.assertTrue(out["truncated"])
+        self.assertEqual([c["state"] for c in out["changes"]], ["open", "closed"])
+        endpoint = mock_api.call_args.args[0]
+        self.assertTrue(endpoint.startswith("history/period/"))
+        self.assertIn("filter_entity_id=cover.garage", endpoint)
+        self.assertIn("minimal_response", endpoint)
+        self.assertNotIn("+", endpoint.split("?")[0])  # timestamp is URL-encoded
+
+        # No recorder data
+        mock_api.return_value = []
+        out = self.executor.run("homeassistant.get_history", {"entity_id": "cover.garage"}).get("payload", {})
+        self.assertEqual(out["changes"], [])
+
+        self.assertFalse(self.executor.run("homeassistant.get_history", {"entity_id": "garage"}).get("ok"))
+
+    @patch("ha_bridge.ha_api_call")
+    def test_search_entities(self, mock_api):
+        """Verify homeassistant.search_entities ranks fuzzy matches and reports rooms."""
+        ha_bridge._area_cache = [
+            {"area_id": "office", "name": "Office", "entities": ["light.desk_lamp"]},
+            {"area_id": "bedroom", "name": "Bedroom", "entities": ["light.bedside_lamp"]},
+        ]
+        ha_bridge._area_cache_time = time.monotonic()
+        mock_api.return_value = [
+            {"entity_id": "light.desk_lamp", "state": "on", "attributes": {"friendly_name": "Desk Lamp"}},
+            {"entity_id": "light.bedside_lamp", "state": "off", "attributes": {"friendly_name": "Bedside Lamp"}},
+            {"entity_id": "sensor.outdoor_temperature", "state": "12", "attributes": {"friendly_name": "Outdoor Temperature"}},
+            {"entity_id": "switch.lamp_timer", "state": "off", "attributes": {"friendly_name": "Lamp Timer"}},
+        ]
+        out = self.executor.run("homeassistant.search_entities", {"query": "desk lamp"}).get("payload", {})
+        self.assertEqual(out["matches"][0]["entity_id"], "light.desk_lamp")
+        self.assertEqual(out["matches"][0]["area"], "Office")
+        self.assertNotIn("sensor.outdoor_temperature", [m["entity_id"] for m in out["matches"]])
+
+        # Vague query returns every lamp so Muse can ask which one
+        out = self.executor.run("homeassistant.search_entities", {"query": "lamp", "domain": "light"}).get("payload", {})
+        self.assertEqual({m["entity_id"] for m in out["matches"]}, {"light.desk_lamp", "light.bedside_lamp"})
+
+        # Room words in the query and the area filter both narrow results
+        out = self.executor.run("homeassistant.search_entities", {"query": "bedroom lamp"}).get("payload", {})
+        self.assertEqual(out["matches"][0]["entity_id"], "light.bedside_lamp")
+        out = self.executor.run("homeassistant.search_entities", {"query": "lamp", "area": "office"}).get("payload", {})
+        self.assertEqual([m["entity_id"] for m in out["matches"]], ["light.desk_lamp"])
 
     @patch("ha_bridge.ha_api_call")
     def test_list_states_pagination_and_area_filter(self, mock_api):
@@ -166,6 +314,8 @@ class TestHaBridgePhase2(unittest.TestCase):
             {"entity_id": "sensor.solar_inverter", "state": "3400", "attributes": {"unit_of_measurement": "W", "device_class": "power", "friendly_name": "Solar"}},
             {"entity_id": "sensor.battery_soc", "state": "85", "attributes": {"unit_of_measurement": "%", "device_class": "battery", "friendly_name": "Battery Level"}},
             {"entity_id": "sensor.weather_temp", "state": "70", "attributes": {"unit_of_measurement": "°F", "device_class": "temperature"}},
+            {"entity_id": "sensor.bathroom_humidity", "state": "55", "attributes": {"unit_of_measurement": "%", "device_class": "humidity"}},
+            {"entity_id": "sensor.current_weather", "state": "sunny", "attributes": {}},
         ]
         res = self.executor.run("homeassistant.get_energy", {})
         self.assertTrue(res.get("ok"))
@@ -176,6 +326,8 @@ class TestHaBridgePhase2(unittest.TestCase):
         self.assertIn("sensor.solar_inverter", entity_ids)
         self.assertIn("sensor.battery_soc", entity_ids)
         self.assertNotIn("sensor.weather_temp", entity_ids)
+        self.assertNotIn("sensor.bathroom_humidity", entity_ids)
+        self.assertNotIn("sensor.current_weather", entity_ids)
 
 
 class TestHttpNotificationServer(unittest.IsolatedAsyncioTestCase):
@@ -192,7 +344,7 @@ class TestHttpNotificationServer(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
             self.assertIn(b"200 OK", resp_bytes)
-            self.assertIn(b'"version": "1.1.0"', resp_bytes)
+            self.assertIn(f'"version": "{ha_bridge.ADDON_VERSION}"'.encode(), resp_bytes)
 
             # Test /notify validation with empty message
             reader2, writer2 = await asyncio.open_connection("127.0.0.1", 8199)
@@ -224,6 +376,51 @@ class TestHttpNotificationServer(unittest.IsolatedAsyncioTestCase):
             await writer3.wait_closed()
             self.assertIn(b"503 Service Unavailable", resp3_bytes)
 
+        finally:
+            await server.stop()
+
+
+    async def _post_notify(self, port: int, body: bytes, headers: bytes = b"") -> bytes:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(
+            b"POST /notify HTTP/1.1\r\nHost: x\r\n" + headers
+            + b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+        )
+        await writer.drain()
+        resp = await reader.read(1024)
+        writer.close()
+        await writer.wait_closed()
+        return resp
+
+    async def test_notify_requires_token_from_other_hosts(self):
+        """Non-loopback callers must present the shared token; loopback is exempt."""
+        server = ha_bridge.NotifyHttpServer(port=8198)
+        await server.start()
+        body = json.dumps({"message": "hello"}).encode("utf-8")
+        try:
+            with patch("ha_bridge._is_loopback", return_value=False), \
+                    patch.dict(os.environ, {"MUSE_NOTIFY_TOKEN": "s3cret"}):
+                self.assertIn(b"401 Unauthorized", await self._post_notify(8198, body))
+                self.assertIn(b"401 Unauthorized", await self._post_notify(
+                    8198, body, b"Authorization: Bearer wrong\r\n"))
+                # Authenticated: gets past auth (503 because no Muse session in tests)
+                self.assertIn(b"503 Service Unavailable", await self._post_notify(
+                    8198, body, b"Authorization: Bearer s3cret\r\n"))
+                self.assertIn(b"503 Service Unavailable", await self._post_notify(
+                    8198, body, b"X-Muse-Token: s3cret\r\n"))
+
+            # No token configured at all: remote callers are refused, not waved through
+            with patch("ha_bridge._is_loopback", return_value=False), \
+                    patch.dict(os.environ, {"MUSE_NOTIFY_TOKEN": ""}):
+                self.assertIn(b"401 Unauthorized", await self._post_notify(8198, body))
+
+            # Oversized bodies get a clear error instead of a truncated read
+            reader, writer = await asyncio.open_connection("127.0.0.1", 8198)
+            writer.write(b"POST /notify HTTP/1.1\r\nContent-Length: 999999\r\n\r\n")
+            await writer.drain()
+            self.assertIn(b"413", await reader.read(1024))
+            writer.close()
+            await writer.wait_closed()
         finally:
             await server.stop()
 

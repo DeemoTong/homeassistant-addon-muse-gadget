@@ -21,9 +21,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Create unprivileged muse user for safe command execution
 RUN useradd -m -s /bin/bash muse
 
-# Install Meta Muse Gadget Linux SDK
+# Install Meta Muse Gadget Linux SDK, pinned to a known commit: ha_bridge.py
+# and ble_patch.py hook SDK internals, so upgrades must be deliberate.
+ARG MUSE_SDK_REF=440e06ff7122a902e552e0590cbfcf093881b34c
 RUN pip3 install --break-system-packages \
-    git+https://github.com/facebookincubator/muse-gadget-sdk.git#subdirectory=linux
+    "git+https://github.com/facebookincubator/muse-gadget-sdk.git@${MUSE_SDK_REF}#subdirectory=linux"
+
+# Add-on version, passed by the Home Assistant Supervisor at build time
+ARG BUILD_VERSION=dev
+ENV MUSE_ADDON_VERSION=${BUILD_VERSION}
 
 WORKDIR /app
 

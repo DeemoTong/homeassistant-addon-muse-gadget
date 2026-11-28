@@ -58,7 +58,7 @@ To make Meta Muse the most capable, natural, and seamless personal AI assistant 
   - Package and submit `gadget-home-assistant/SKILL.md` to the official [`facebookincubator/muse-gadget-sdk`](https://github.com/facebookincubator/muse-gadget-sdk) community catalog.
 - [ ] **Conversation History Memory Sync**:
   - Allow Muse to persist home context across app restarts using local gadget state.
-- [ ] **Context-Aware Entity Ambiguity Resolution**:
+- [ ] **Context-Aware Entity Ambiguity Resolution** *(partly done: `homeassistant.search_entities` returns ranked candidates; room-presence awareness remains)*:
   - Teach Muse to resolve vague requests (e.g., *"turn on the lamp"* when there are 3 lamps) by asking for clarification or checking recent room presence.
 
 ---
@@ -68,7 +68,7 @@ To make Meta Muse the most capable, natural, and seamless personal AI assistant 
 
 - [ ] **Home Assistant Dashboard Card**:
   - Custom Lovelace card showing Meta Muse connection status, active session duration, token expiration time, and last invoked command.
-- [ ] **Multi-User Permission & Entity Scoping**:
+- [ ] **Multi-User Permission & Entity Scoping** *(domain/service scoping shipped via `allowed_domains` / `blocked_domains` / `blocked_services`; per-entity and per-user rules remain)*:
   - Allow users to restrict which Home Assistant domains or entities Muse is authorized to view or toggle (e.g. expose lights and climate, but protect alarm panels and door locks).
 - [ ] **Offline / Local Fallback**:
   - Graceful degradation when the cloud Noise tunnel is unreachable, providing fallback voice control via local Assist.

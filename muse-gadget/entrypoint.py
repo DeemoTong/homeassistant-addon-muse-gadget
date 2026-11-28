@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import subprocess
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -25,6 +25,14 @@ log = logging.getLogger("musegadget.entrypoint")
 OPTIONS_FILE = Path("/data/options.json")
 STATE_DIR = Path("/data")
 PAIRING_FILE = STATE_DIR / "pairing.json"
+NOTIFY_TOKEN_FILE = STATE_DIR / "notify_token"
+
+# Add-on list options forwarded to ha_bridge as comma-separated environment variables.
+SCOPING_OPTIONS = {
+    "allowed_domains": "MUSE_ALLOWED_DOMAINS",
+    "blocked_domains": "MUSE_BLOCKED_DOMAINS",
+    "blocked_services": "MUSE_BLOCKED_SERVICES",
+}
 
 
 def load_options() -> dict:
@@ -35,6 +43,33 @@ def load_options() -> dict:
         except Exception as exc:
             log.warning("Could not read /data/options.json: %s", exc)
     return {}
+
+
+def resolve_notify_token(options: dict) -> str:
+    """Return the webhook token: the configured one, else a persisted generated one."""
+    configured = str(options.get("notify_token") or "").strip()
+    if configured:
+        return configured
+    try:
+        if NOTIFY_TOKEN_FILE.exists():
+            saved = NOTIFY_TOKEN_FILE.read_text(encoding="utf-8").strip()
+            if saved:
+                return saved
+        token = secrets.token_urlsafe(24)
+        NOTIFY_TOKEN_FILE.touch(mode=0o600)
+        NOTIFY_TOKEN_FILE.write_text(token, encoding="utf-8")
+        return token
+    except OSError as exc:
+        log.warning("Could not persist notify token (%s); using a temporary one.", exc)
+        return secrets.token_urlsafe(24)
+
+
+def export_scoping_options(options: dict) -> None:
+    """Forward allowed/blocked domain lists to the bridge; unset keeps its defaults."""
+    for option, env_name in SCOPING_OPTIONS.items():
+        value = options.get(option)
+        if isinstance(value, list):
+            os.environ[env_name] = ",".join(str(v).strip() for v in value if str(v).strip())
 
 
 def main() -> int:
@@ -64,6 +99,17 @@ def main() -> int:
     os.environ["HA_URL"] = ha_url
     if ha_token:
         os.environ["HA_TOKEN"] = ha_token
+
+    export_scoping_options(options)
+
+    notify_token = resolve_notify_token(options)
+    os.environ["MUSE_NOTIFY_TOKEN"] = notify_token
+    if not str(options.get("notify_token") or "").strip():
+        log.info("------------------------------------------------------------------")
+        log.info(" POST /notify on port 8099 requires this header from Home Assistant:")
+        log.info("   Authorization: Bearer %s", notify_token)
+        log.info(" Set the 'notify_token' option to choose your own token.")
+        log.info("------------------------------------------------------------------")
 
     # Install custom Home Assistant tools into COMMAND_SPECS & Executor
     try:
@@ -139,7 +185,12 @@ def main() -> int:
     if not PAIRING_FILE.exists():
         log.warning("Pairing was not completed within the timeout window.")
         log.warning("Restarting pairing window...")
-        return 1
+        # Re-exec for a clean process: exiting would leave the add-on stopped
+        # unless the user has enabled the Supervisor watchdog.
+        time.sleep(5)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, [sys.executable, "-u", os.path.abspath(__file__)])
 
     log.info("Pairing credentials verified. Connecting to Muse cloud VM...")
 
