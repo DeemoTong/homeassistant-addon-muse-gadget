@@ -1,4 +1,6 @@
-FROM debian:bookworm-slim
+# Debian 13 ships OpenSSL 3.5, so the Muse SDK's TLS to api.muse.ai offers the hybrid
+# post-quantum key exchange X25519MLKEM768 first. Debian 12 has OpenSSL 3.0, which has none.
+FROM debian:trixie-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1

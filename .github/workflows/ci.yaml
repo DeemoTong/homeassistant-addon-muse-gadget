@@ -62,3 +62,10 @@ jobs:
           set -euo pipefail
           echo "Running unit tests inside container with production dependencies..."
           docker run --rm --entrypoint python3 -v "$(pwd)/tests:/app/tests:ro" muse-gadget:ci-test -m unittest discover -s /app/tests -v
+
+      - name: Check post-quantum TLS support
+        shell: bash
+        run: |
+          set -euo pipefail
+          # OpenSSL 3.5+ offers the hybrid post-quantum key exchange X25519MLKEM768 by default.
+          docker run --rm --entrypoint python3 muse-gadget:ci-test -c "import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION_INFO >= (3, 5), 'OpenSSL 3.5+ needed for X25519MLKEM768'"
