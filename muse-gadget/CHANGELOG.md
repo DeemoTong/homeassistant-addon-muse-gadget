@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- **Security**:
+  - The image is now built on Debian 13, whose OpenSSL 3.5 offers the hybrid post-quantum key exchange X25519MLKEM768 first for the Muse SDK's connection to api.muse.ai. Python moves from 3.11 to 3.13.
+
 ## 1.2.0
 
 - **Fixes**:
