@@ -1,5 +1,7 @@
 # Home Assistant Add-ons: Meta Muse Gadget
 
+**English** · [简体中文](./README.zh-CN.md)
+
 This repository is the DeemoTong fork of [Josh Archer’s Muse Gadget add-on](https://github.com/Josh-Archer/homeassistant-addon-muse-gadget). Fork changes are listed in the [add-on changelog](./muse-gadget/CHANGELOG.md).
 
 This repository provides Home Assistant OS add-ons for integrating **Meta Muse** personal AI agents with Home Assistant using the open-source **[Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)**.
