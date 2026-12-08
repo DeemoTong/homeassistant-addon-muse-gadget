@@ -1,8 +1,8 @@
 # Home Assistant Add-ons: Meta Muse Gadget
 
-**English** · [简体中文](./README.zh-CN.md)
+English | [简体中文](./README.zh-CN.md)
 
-Muse Gadget is independently maintained by DeemoTong and builds on [Josh Archer’s original Home Assistant add-on](https://github.com/Josh-Archer/homeassistant-addon-muse-gadget). See the [add-on changelog](./muse-gadget/CHANGELOG.md) for project changes.
+[![Add the Muse Gadget repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FDeemoTong%2Fhomeassistant-addon-muse-gadget)
 
 This repository provides Home Assistant OS add-ons for integrating **Meta Muse** personal AI agents with Home Assistant using the open-source **[Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)**.
 
@@ -38,6 +38,8 @@ This repository provides Home Assistant OS add-ons for integrating **Meta Muse**
 
 ### In Home Assistant (Recommended)
 
+Use the badge above to open the repository dialog with the URL filled in. To add the repository manually, follow steps 1–5 below.
+
 1. Open your Home Assistant instance.
 2. Navigate to **Settings > Apps (or Add-ons) > App store**.
 3. In the top-right corner, click the three dots (`⋮`) and select **Repositories**.
@@ -61,7 +63,7 @@ This repository provides Home Assistant OS add-ons for integrating **Meta Muse**
 
 ---
 
-## License
+## Credits and license
 
-[Apache License 2.0](./LICENSE).
+Maintained by DeemoTong and based on [Josh Archer’s original Muse Gadget add-on](https://github.com/Josh-Archer/homeassistant-addon-muse-gadget). Distributed under the [Apache License 2.0](./LICENSE).
 

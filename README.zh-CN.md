@@ -1,12 +1,10 @@
 # Muse Gadget · Home Assistant 加载项
 
-[English](./README.md) · **简体中文**
-
-把 Home Assistant 接入 Meta Muse，在 Muse 聊天中查询设备状态、按房间控制家电、查看家庭用电，或接收 Home Assistant 自动化发出的通知。
-
-本项目由 DeemoTong 独立维护，基于 [Josh Archer 的 Muse Gadget 加载项](https://github.com/Josh-Archer/homeassistant-addon-muse-gadget) 开发，使用开源的 [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)。
+[English](./README.md) | 简体中文
 
 [![在 Home Assistant 中添加 Muse Gadget 仓库](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FDeemoTong%2Fhomeassistant-addon-muse-gadget)
+
+把 Home Assistant 接入 Meta Muse，在 Muse 聊天中查询设备状态、按房间控制家电、查看家庭用电，或接收 Home Assistant 自动化发出的通知。
 
 ## 功能
 
@@ -65,8 +63,11 @@
 
 **导入后无法注册** · 确认 `identity_json` 和 `pairing_json` 来自同一次配对，并检查加载项日志中的导入及注册状态。
 
-## 更新日志与许可
+## 更新日志
 
 - [更新日志](./muse-gadget/CHANGELOG.md)
 - [v1.3.2 源码](https://github.com/DeemoTong/homeassistant-addon-muse-gadget/tree/v1.3.2)
-- [Apache-2.0 许可证](./LICENSE)
+
+## 致谢与许可
+
+由 DeemoTong 维护，基于 [Josh Archer 的 Muse Gadget 加载项](https://github.com/Josh-Archer/homeassistant-addon-muse-gadget) 开发，使用 [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)。项目采用 [Apache-2.0 许可证](./LICENSE)。
