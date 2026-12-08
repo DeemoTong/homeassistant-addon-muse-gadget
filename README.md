@@ -4,33 +4,28 @@ English | [简体中文](./README.zh-CN.md)
 
 [![Add the Muse Gadget repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FDeemoTong%2Fhomeassistant-addon-muse-gadget)
 
-This repository provides Home Assistant OS add-ons for integrating **Meta Muse** personal AI agents with Home Assistant using the open-source **[Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)**.
+**Make Muse your personal home assistant.** Open the Muse app to turn off the living-room lights, check whether the house is drawing power from the grid, or run your bedtime scene. When something happens at home, a Home Assistant automation can send the news straight to that same Muse chat.
 
----
+The add-on connects Meta Muse to the rooms, devices, scenes, and automations you already have in Home Assistant. The way you organize your home and the routines you build in HA shape what your Muse can do for you. [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)
 
-## Add-ons in this Repository
+## A day with Muse
 
-| Add-on | Description |
-|---|---|
-| **[Muse Gadget](./muse-gadget)** | Connects Home Assistant directly to your Meta Muse agent with automatic chat priming, native tool calling, and 24/7 background persistence. |
+| When | What you can do |
+| --- | --- |
+| In the morning | Ask “What’s the temperature in the bedroom?” or “How much did the house use overnight?” |
+| When you get home | Say “Turn on the entryway lights and run the dinner scene.” |
+| While you’re out | Set up HA to message you in Muse when the washer finishes or the garage door stays open. |
+| Before bed | Ask “Turn off the living-room lights at 11 tonight.” HA runs the one-time automation at the scheduled time. |
 
----
+## What the add-on can do
 
-## Key Features
+- **Find and control devices by room.** Browse areas, search for entities, check live state or history, run scenes and scripts, and call Home Assistant services. Available actions follow your add-on configuration.
+- **Build routines in conversation.** Ask Muse to inspect, create, or edit HA automations, or schedule and cancel a one-time action. HA saves the resulting automation, so it can run when the chat is closed.
+- **Get notified when something happens at home.** Configure a Home Assistant automation to send a message to Muse via the authenticated `/notify` webhook or `muse-notify`. Use your own sensors and triggers for reminders and alerts.
+- **Make sense of your energy use.** Ask about power draw, solar generation, and battery state when the relevant entities are configured in HA.
+- **Stay connected in the background.** The add-on starts with HAOS, keeps its pairing across restarts and updates, and uses the Supervisor proxy for HA API access by default. Bluetooth is used for initial pairing. [Add-on documentation](./muse-gadget/README.md)
 
-- **Automatic Chat Welcome Announcement:** Automatically introduces Home Assistant into your Meta Muse mobile chat upon connecting, priming Muse's LLM with your room and entity counts.
-- **Native Smart Home Tool Calling:** Exposes typed tools (`homeassistant.call_service`, `homeassistant.get_state`, `homeassistant.list_states`, `homeassistant.list_areas`, `homeassistant.get_area_devices`, `homeassistant.get_energy`, `homeassistant.notify_muse`, `homeassistant.render_template`, `homeassistant.get_history`, `homeassistant.search_entities`) directly to your Muse agent in the cloud.
-- **Area & Room Intelligence:** Query rooms, inspect devices by area, and control entire rooms in a single command (*"Turn off all lights in the living room"*).
-- **Proactive Push Notifications (`notify.muse`):** Allows Home Assistant automations to send proactive natural-language updates straight to Meta Muse chat via local HTTP webhook (`POST /notify` on port 8099) or CLI (`muse-notify`).
-- **Energy & Power Telemetry:** Real-time visibility into home power draw, solar production, and battery levels.
-- **Smart Entity Pagination:** Domain and area filtering with pagination handles 500+ entities safely within the 96 KiB Noise frame limit.
-- **Zero-Setup Authentication:** Uses the Home Assistant Supervisor API proxy (`homeassistant_api: true`) to automatically authenticate without needing manual long-lived access tokens.
-- **24/7 Persistence:**
-  - Bluetooth LE is only needed for the 1-minute initial pairing.
-  - Device credentials and keys are saved in `/data/pairing.json`, surviving reboots, container updates, and HAOS upgrades.
-  - Background token rotation every 3 hours prevents session expiry.
-  - Auto-start on boot (`boot: auto`).
-- **Built-in BlueZ AutoPair Agent:** Automatically authorizes iOS SMP Bluetooth pairing requests ("Pair with MuseGadget") to prevent setup drops.
+The add-on also supports entity registry management, HA status checks, and backups. [Full changelog](./muse-gadget/CHANGELOG.md)
 
 ---
 

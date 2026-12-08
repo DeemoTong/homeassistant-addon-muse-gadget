@@ -4,18 +4,28 @@
 
 [![在 Home Assistant 中添加 Muse Gadget 仓库](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FDeemoTong%2Fhomeassistant-addon-muse-gadget)
 
-把 Home Assistant 接入 Meta Muse，在 Muse 聊天中查询设备状态、按房间控制家电、查看家庭用电，或接收 Home Assistant 自动化发出的通知。
+**让 Muse 成为你的个人家庭助理。** 打开 Muse App，就能问家里现在是什么状态、按房间控制设备，或启动你设好的睡前场景。家里有事时，Home Assistant 也能把提醒发到同一个 Muse 聊天里。
 
-## 功能
+加载项把 Muse 接入你已经在 Home Assistant 里配置好的房间、设备、场景和自动化。你怎么布置家、平时怎么用它，就可以怎么打造自己的 Muse。
 
-| 功能 | 在 Muse 中可以这样问 |
+## 和 Muse 一起过一天
+
+| 场景 | 你可以这样用 |
 | --- | --- |
-| 查询实体状态和历史记录 | “客厅现在多少度？” “过去 24 小时的温度有什么变化？” |
-| 按房间控制设备、运行场景 | “关掉客厅的灯。” “打开晚餐场景。” |
-| 查询家庭能源数据 | “今天太阳能发了多少电？” |
-| 安排一次性操作 | “今晚 11 点关闭客厅的灯。” |
+| 早上起床 | 问「卧室现在多少度？」或「家里昨晚用了多少电？」 |
+| 下班到家 | 对 Muse 说「打开玄关灯，启动晚餐场景」。 |
+| 出门在外 | 用 HA 自动化设好提醒。洗衣结束或车库门开太久时，消息会发到 Muse 聊天。 |
+| 临睡前 | 说「今晚 11 点关掉客厅的灯」，HA 会在指定时间执行这次操作。 |
 
-连接成功后，Muse 会发出欢迎消息并报告发现的实体。Home Assistant 自动化也可以通过经过鉴权的 `/notify` 接口或 `muse-notify` 把消息发送到 Muse 聊天。可用功能取决于你的 HA 实体和加载项配置。
+## 功能一览
+
+- **按房间查状态、控设备。** 按区域找设备、搜索实体、查实时状态和历史记录，也可以运行场景、脚本或调用 HA 服务。能执行哪些操作取决于加载项配置。
+- **在对话里安排自动化。** 可以让 Muse 查看、新建或修改 HA 自动化，也可以安排和取消一次性任务。规则保存在 HA 里，关掉聊天后仍可按条件运行。
+- **让家里主动联系你。** HA 自动化可通过经过鉴权的 `/notify` 接口或 `muse-notify` 向 Muse 发消息。用你自己的传感器和触发条件来决定什么时候提醒。
+- **问家里的能源情况。** HA 配有对应实体时，可以查询用电功率、太阳能发电和电池状态。
+- **在 HAOS 后台保持连接。** 加载项随 HAOS 启动，重启或更新后继续沿用配对，默认通过 Supervisor 访问 HA API。蓝牙用于首次配对。 [加载项详细说明](./muse-gadget/README.md)
+
+加载项还支持实体注册表管理、HA 状态检查和备份。 [完整更新日志](./muse-gadget/CHANGELOG.md)
 
 ## 安装
 
