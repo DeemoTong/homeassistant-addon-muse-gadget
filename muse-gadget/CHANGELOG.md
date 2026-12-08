@@ -1,5 +1,28 @@
 # Changelog
 
+<!-- Modified in the DeemoTong v1.3.2 fork of Josh Archer's Muse Gadget add-on. -->
+
+## 1.3.2 (fork)
+
+- **Fix**: `schedule_once` generated a time trigger with a full ISO datetime in `at`, which Home Assistant rejects (HTTP 400: the time trigger only accepts `HH:MM[:SS]`, an `input_datetime`/`sensor` entity, or a limited template). The one-shot automation now triggers at the target's local time of day (`HH:MM:SS` in HA's time zone) with a template condition pinning the calendar date, so same-day, cross-midnight and multi-day schedules all fire at second precision. Schedule times that have already passed are rejected with an explicit error.
+
+## 1.3.1 (fork)
+
+- **Pairing import fix**: new `identity_json` option. Device tokens in `pairing.json` are minted for a specific node identity, so a pairing produced on another machine must be imported together with that machine's `identity.json`; importing `pairing.json` alone can fail registration. Both files are written mode 0600 and never overwrite existing state. A warning is logged when only one of the two options is set.
+
+## 1.3.0 (fork)
+
+- **Security**:
+  - Closed the SDK default command surface: `system.run`, `file.read` and `file.write` are removed and unknown commands are refused instead of falling back to the SDK executor. Only `homeassistant.*` tools (plus read-only `device.health`) remain.
+  - `sdk_token` is now a password-type option; the generated notify token is no longer printed to the log; imported `pairing.json` is written with mode 0600.
+  - `shell_command` and `rest_command` are blocked by default in `call_service` scoping.
+- **New tools**:
+  - Automation management: `list_automations`, `get_automation`, `set_automation` (with read-back and check_config), `delete_automation` (requires `confirmed=true`).
+  - One-shot scheduling: `schedule_once`, `list_scheduled`, `cancel_scheduled`.
+  - `restart_core` (requires `confirmed=true`, polls until the API recovers) and `get_status` (version, check_config, error-log tail).
+  - Entity registry over WebSocket: `list_entity_registry`, `update_entity` (rename, area, disable/enable).
+  - Supervisor: `host_reboot`, `create_backup` (both require `confirmed=true`), `list_backups`. Requires the new `hassio_api`/`hassio_role: manager` permissions.
+
 ## 1.2.1
 
 - **Security**:

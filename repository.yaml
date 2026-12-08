@@ -1,3 +1,4 @@
-name: "Muse Gadget Add-ons"
-url: "https://github.com/Josh-Archer/homeassistant-addon-muse-gadget"
-maintainer: "Josh Archer <josh@archerfamily.io>"
+# Modified in the DeemoTong v1.3.2 fork of Josh Archer's Muse Gadget add-on.
+name: "Muse Gadget Add-ons (DeemoTong fork)"
+url: "https://github.com/DeemoTong/homeassistant-addon-muse-gadget"
+maintainer: "DeemoTong"

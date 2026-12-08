@@ -1,3 +1,4 @@
+# Modified in the DeemoTong v1.3.2 fork of Josh Archer's Muse Gadget add-on.
 """Home Assistant Tool Bridge for Meta Muse Gadget SDK (Phase 2).
 
 Provides deep integration between Meta Muse and Home Assistant:
@@ -50,9 +51,13 @@ ADDON_VERSION = os.environ.get("MUSE_ADDON_VERSION", "dev")
 TARGET_KEYS = ("entity_id", "area_id", "device_id", "floor_id", "label_id")
 
 ENTITY_ID_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+AUTOMATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SCHEDULE_PREFIX = "muse_once_"
 
 # Scoping defaults, used when the add-on options do not override them.
-DEFAULT_BLOCKED_DOMAINS = ("lock", "alarm_control_panel", "hassio")
+# shell_command/rest_command are blocked because they execute arbitrary
+# commands/requests defined in the HA configuration.
+DEFAULT_BLOCKED_DOMAINS = ("lock", "alarm_control_panel", "hassio", "shell_command", "rest_command")
 DEFAULT_BLOCKED_SERVICES = ("homeassistant.stop", "homeassistant.restart")
 
 MAX_NOTIFY_BODY_BYTES = 65536
@@ -129,17 +134,26 @@ def ha_api_call(endpoint: str, method: str = "GET", data: dict | None = None) ->
     """
     ha_url = os.environ.get("HA_URL", "http://supervisor/core/api").rstrip("/")
     ha_token = os.environ.get("HA_TOKEN") or os.environ.get("SUPERVISOR_TOKEN", "")
+    return _request_json(f"{ha_url}/{endpoint.lstrip('/')}", method, data, ha_token, "Home Assistant")
 
-    url = f"{ha_url}/{endpoint.lstrip('/')}"
+
+def supervisor_api_call(endpoint: str, method: str = "GET", data: dict | None = None) -> Any:
+    """Execute an HTTP request against the Supervisor API (host/backups/add-ons)."""
+    base = os.environ.get("SUPERVISOR_URL", "http://supervisor").rstrip("/")
+    token = os.environ.get("SUPERVISOR_TOKEN", "")
+    return _request_json(f"{base}/{endpoint.lstrip('/')}", method, data, token, "Supervisor")
+
+
+def _request_json(url: str, method: str, data: dict | None, token: str, label: str) -> Any:
     headers = {
-        "Authorization": f"Bearer {ha_token}",
+        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
     }
     body = json.dumps(data).encode("utf-8") if data is not None else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
 
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             raw = resp.read().decode("utf-8")
             if not raw:
                 return {}
@@ -149,7 +163,8 @@ def ha_api_call(endpoint: str, method: str = "GET", data: dict | None = None) ->
                     return json.loads(raw)
                 except json.JSONDecodeError:
                     log.warning(
-                        "HA API returned Content-Type %r but the body is not valid JSON; returning raw text",
+                        "%s API returned Content-Type %r but the body is not valid JSON; returning raw text",
+                        label,
                         content_type,
                     )
                     return raw
@@ -157,11 +172,11 @@ def ha_api_call(endpoint: str, method: str = "GET", data: dict | None = None) ->
             return raw
     except urllib.error.HTTPError as exc:
         err_msg = exc.read().decode("utf-8", errors="replace")
-        log.error("HA API HTTPError %d: %s", exc.code, err_msg)
-        return {"error": f"Home Assistant HTTP {exc.code}: {err_msg}"}
+        log.error("%s API HTTPError %d: %s", label, exc.code, err_msg)
+        return {"error": f"{label} HTTP {exc.code}: {err_msg}"}
     except Exception as exc:
-        log.error("HA API request failed: %s", exc)
-        return {"error": f"Failed to connect to Home Assistant: {exc}"}
+        log.error("%s API request failed: %s", label, exc)
+        return {"error": f"Failed to connect to {label}: {exc}"}
 
 
 def get_areas_registry(force_refresh: bool = False) -> list[dict]:
@@ -375,6 +390,411 @@ def search_entities(states: list, query: str, limit: int = 10) -> list[dict]:
 
     ranked.sort(key=lambda item: (-item[0], item[1]))
     return [item[2] for item in ranked[:limit]]
+
+
+def _api_error(res: Any) -> str | None:
+    """Return the error message from an API result, or None on success."""
+    if isinstance(res, dict) and "error" in res:
+        return str(res["error"])
+    return None
+
+
+def _require_confirmed(params: dict, action: str) -> str | None:
+    """Destructive tools refuse to run unless the caller passes confirmed=true.
+
+    The agent is expected to ask the user first and only then retry with
+    confirmed=true, giving destructive operations a two-step guard.
+    """
+    if params.get("confirmed") is True:
+        return None
+    return (
+        f"'{action}' is destructive and requires explicit user confirmation. "
+        "Ask the user, then call again with confirmed=true."
+    )
+
+
+def _validate_automation_id(raw: Any) -> str | None:
+    automation_id = str(raw or "").strip()
+    return automation_id if AUTOMATION_ID_RE.match(automation_id) else None
+
+
+def list_automations() -> dict:
+    """List automation entities with their config IDs."""
+    states = ha_api_call("states", method="GET")
+    if err := _api_error(states):
+        return {"error": err}
+    if not isinstance(states, list):
+        return {"error": f"Unexpected states response: {states}"}
+    items = []
+    for s in states:
+        eid = str(s.get("entity_id", ""))
+        if not eid.startswith("automation."):
+            continue
+        attrs = s.get("attributes", {})
+        items.append({
+            "entity_id": eid,
+            "id": str(attrs.get("id") or eid.split(".", 1)[1]),
+            "alias": attrs.get("friendly_name", eid),
+            "state": s.get("state"),
+            "last_triggered": attrs.get("last_triggered"),
+        })
+    items.sort(key=lambda item: item["id"])
+    return {"count": len(items), "automations": items}
+
+
+def get_automation(automation_id: str) -> dict:
+    res = ha_api_call(f"config/automation/config/{automation_id}", method="GET")
+    if err := _api_error(res):
+        return {"error": err}
+    return {"id": automation_id, "config": res}
+
+
+def set_automation(automation_id: str, config: dict) -> dict:
+    """Create or replace one automation config, then read it back.
+
+    Home Assistant validates the automation on POST and rejects invalid
+    configs; a structural pre-check here avoids obviously broken writes, and
+    check_config runs afterwards as a whole-config sanity check.
+    """
+    if not isinstance(config, dict) or not config:
+        return {"error": "'config' must be a non-empty object with trigger and action."}
+    if not (config.get("trigger") or config.get("triggers")):
+        return {"error": "Automation config is missing 'trigger'."}
+    if not (config.get("action") or config.get("actions")):
+        return {"error": "Automation config is missing 'action'."}
+
+    res = ha_api_call(f"config/automation/config/{automation_id}", method="POST", data=config)
+    if err := _api_error(res):
+        return {"error": f"Home Assistant rejected the automation config: {err}"}
+
+    readback = ha_api_call(f"config/automation/config/{automation_id}", method="GET")
+    if err := _api_error(readback):
+        return {"error": f"Automation was written but read-back failed: {err}"}
+
+    check = ha_api_call("config/core/check_config", method="POST", data={})
+    check_result = check.get("result") if isinstance(check, dict) else None
+    result = {"id": automation_id, "config": readback, "check_config": check_result}
+    if check_result != "valid":
+        result["warning"] = f"check_config did not return 'valid': {check}"
+    return result
+
+
+def delete_automation(automation_id: str) -> dict:
+    res = ha_api_call(f"config/automation/config/{automation_id}", method="DELETE")
+    if err := _api_error(res):
+        return {"error": err}
+    return {"deleted": automation_id}
+
+
+def _ha_timezone():
+    """Home Assistant's configured time zone (for naive schedule times)."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        cfg = ha_api_call("config", method="GET")
+        name = cfg.get("time_zone") if isinstance(cfg, dict) else None
+        return ZoneInfo(name) if name else timezone.utc
+    except Exception:
+        return timezone.utc
+
+
+def _parse_schedule_time(params: dict) -> tuple[datetime | None, str | None]:
+    """Resolve delay_minutes / at_datetime to an aware future datetime."""
+    now = datetime.now(timezone.utc)
+    delay = params.get("delay_minutes")
+    at_raw = params.get("at_datetime")
+    if delay is not None and at_raw:
+        return None, "Pass only one of 'delay_minutes' and 'at_datetime'."
+    if delay is not None:
+        try:
+            minutes = float(delay)
+        except (TypeError, ValueError):
+            return None, "'delay_minutes' must be a number."
+        if minutes <= 0 or minutes > 60 * 24 * 30:
+            return None, "'delay_minutes' must be between 0 and 43200 (30 days)."
+        return now + timedelta(minutes=minutes), None
+    if at_raw:
+        try:
+            parsed = datetime.fromisoformat(str(at_raw).replace("Z", "+00:00"))
+        except ValueError:
+            return None, "'at_datetime' must be an ISO 8601 datetime, e.g. '2026-12-07T22:00:00+11:00'."
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=_ha_timezone())
+        if parsed <= now:
+            return None, f"'at_datetime' {parsed.isoformat()} is in the past."
+        return parsed, None
+    return None, "One of 'delay_minutes' or 'at_datetime' is required."
+
+
+def schedule_once(params: dict) -> dict:
+    """Create a one-shot automation that runs one service call, then disables itself."""
+    domain = str(params.get("domain", "")).strip().lower()
+    service = str(params.get("service", "")).strip().lower()
+    if not domain or not service:
+        return {"error": "Both 'domain' and 'service' are required."}
+    service_data = dict(params.get("service_data") or {})
+
+    target: dict = {}
+    for source in (service_data.pop("target", None), params.get("target")):
+        if isinstance(source, dict):
+            target.update(source)
+    for key in TARGET_KEYS:
+        if params.get(key):
+            target[key] = params[key]
+    if target.get("area_id"):
+        resolved = resolve_area(str(target["area_id"]))
+        if resolved:
+            target["area_id"] = resolved["area_id"]
+        elif get_areas_registry():
+            return {"error": area_lookup_error(str(target["area_id"]))}
+
+    # Scheduling must not bypass service scoping.
+    scoped_data = dict(service_data)
+    for key in TARGET_KEYS:
+        if target.get(key):
+            scoped_data[key] = target[key]
+    if denied := service_call_denied(domain, service, scoped_data):
+        return {"error": denied}
+
+    when, err = _parse_schedule_time(params)
+    if err or when is None:
+        return {"error": err or "Could not resolve the schedule time."}
+
+    # HA's time trigger only accepts a local time of day (HH:MM:SS), an
+    # input_datetime/sensor entity, or a limited template -- not a full
+    # datetime. Fire at the target's local time of day and pin the calendar
+    # date with a template condition, which keeps same-day, cross-midnight
+    # and multi-day schedules correct at second precision.
+    local = when.astimezone(_ha_timezone())
+    if when <= datetime.now(timezone.utc):
+        return {"error": f"Schedule time {local.isoformat()} is in the past."}
+    target_iso = local.isoformat()
+
+    schedule_id = f"{SCHEDULE_PREFIX}{int(when.timestamp())}_{int(time.time() * 1000) % 100000:05d}"
+    label = str(params.get("label") or f"{domain}.{service}").strip()
+    action: dict[str, Any] = {"service": f"{domain}.{service}"}
+    if target:
+        action["target"] = target
+    if service_data:
+        action["data"] = service_data
+
+    config = {
+        # Alias equals the ID so the entity_id is predictably automation.<id>,
+        # which the self-disable step and list/cancel rely on.
+        "alias": schedule_id,
+        "description": f"One-shot scheduled by Muse: {label}",
+        "mode": "single",
+        "trigger": [{"platform": "time", "at": local.strftime("%H:%M:%S")}],
+        "condition": [
+            {
+                "condition": "template",
+                "value_template": "{{ now().date() == as_datetime('%s').date() }}" % target_iso,
+            }
+        ],
+        "action": [
+            action,
+            {"service": "automation.turn_off", "target": {"entity_id": f"automation.{schedule_id}"}},
+        ],
+    }
+    res = set_automation(schedule_id, config)
+    if err := _api_error(res):
+        return {"error": err}
+    return {
+        "id": schedule_id,
+        "entity_id": f"automation.{schedule_id}",
+        "scheduled_at": when.isoformat(),
+        "label": label,
+        "action": {"domain": domain, "service": service, "target": target or None, "service_data": service_data or None},
+    }
+
+
+def list_scheduled() -> dict:
+    """List pending one-shot schedules; delete and report ones that already ran."""
+    listing = list_automations()
+    if err := _api_error(listing):
+        return {"error": err}
+    pending, executed = [], []
+    for item in listing["automations"]:
+        if not item["id"].startswith(SCHEDULE_PREFIX):
+            continue
+        if item["state"] == "off":
+            # A muse_once automation turns itself off after running.
+            if not _api_error(delete_automation(item["id"])):
+                executed.append(item["id"])
+        else:
+            pending.append(item)
+    return {"pending": pending, "pending_count": len(pending), "executed_and_cleaned": executed}
+
+
+def cancel_scheduled(schedule_id: str) -> dict:
+    schedule_id = schedule_id.removeprefix("automation.").strip()
+    if not schedule_id.startswith(SCHEDULE_PREFIX) or not _validate_automation_id(schedule_id):
+        return {"error": f"'{schedule_id}' is not a Muse one-shot schedule ID (expected '{SCHEDULE_PREFIX}...')."}
+    return delete_automation(schedule_id)
+
+
+def restart_core() -> dict:
+    """Restart Home Assistant Core and poll until the API answers again."""
+    res = ha_api_call("services/homeassistant/restart", method="POST", data={})
+    if err := _api_error(res):
+        return {"error": err}
+    for _ in range(23):
+        time.sleep(2)
+        probe = ha_api_call("", method="GET")
+        if not _api_error(probe):
+            return {"restarted": True, "recovered": True}
+    return {
+        "restarted": True,
+        "recovered": False,
+        "warning": "Restart was accepted but the API did not answer within ~46 seconds; it may still be starting.",
+    }
+
+
+def get_status(log_lines: int = 50) -> dict:
+    """Core version/config summary, config check, and the tail of the error log."""
+    cfg = ha_api_call("config", method="GET")
+    if err := _api_error(cfg):
+        return {"error": err}
+    check = ha_api_call("config/core/check_config", method="POST", data={})
+    log_text = ha_api_call("error_log", method="GET")
+    tail = ""
+    if isinstance(log_text, str):
+        tail = "\n".join(log_text.splitlines()[-log_lines:])[-8192:]
+    elif err := _api_error(log_text):
+        tail = f"(error log unavailable: {err})"
+    return {
+        "version": cfg.get("version") if isinstance(cfg, dict) else None,
+        "location_name": cfg.get("location_name") if isinstance(cfg, dict) else None,
+        "time_zone": cfg.get("time_zone") if isinstance(cfg, dict) else None,
+        "components": len(cfg.get("components", [])) if isinstance(cfg, dict) else None,
+        "check_config": check.get("result") if isinstance(check, dict) else check,
+        "error_log_tail": tail,
+    }
+
+
+def _ws_url() -> str:
+    ha_url = os.environ.get("HA_URL", "http://supervisor/core/api").rstrip("/")
+    if "supervisor/core" in ha_url:
+        return "ws://supervisor/core/websocket"
+    if ha_url.startswith("https://"):
+        base = "wss://" + ha_url[len("https://"):]
+    elif ha_url.startswith("http://"):
+        base = "ws://" + ha_url[len("http://"):]
+    else:
+        base = ha_url
+    return base + "/websocket" if base.endswith("/api") else base + "/api/websocket"
+
+
+async def _ws_request(message: dict) -> dict:
+    import websockets
+
+    token = os.environ.get("HA_TOKEN") or os.environ.get("SUPERVISOR_TOKEN", "")
+    async with websockets.connect(_ws_url(), open_timeout=15, close_timeout=5) as ws:
+        greeting = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+        if greeting.get("type") == "auth_required":
+            await ws.send(json.dumps({"type": "auth", "access_token": token}))
+            auth = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+            if auth.get("type") != "auth_ok":
+                return {"error": f"WebSocket authentication failed: {auth.get('message', auth)}"}
+        await ws.send(json.dumps({"id": 1, **message}))
+        while True:
+            reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+            if reply.get("id") == 1 and reply.get("type") == "result":
+                if reply.get("success"):
+                    return {"result": reply.get("result")}
+                err = reply.get("error") or {}
+                return {"error": f"WebSocket command failed: {err.get('message', err)}"}
+
+
+def ha_ws_call(msg_type: str, **fields: Any) -> dict:
+    """Run one Home Assistant WebSocket command synchronously."""
+    try:
+        return asyncio.run(_ws_request({"type": msg_type, **fields}))
+    except Exception as exc:
+        log.error("HA WebSocket call failed: %s", exc)
+        return {"error": f"WebSocket call failed: {exc}"}
+
+
+def list_entity_registry(domain: str | None = None, limit: int = 100) -> dict:
+    res = ha_ws_call("config/entity_registry/list")
+    if err := _api_error(res):
+        return {"error": err}
+    entries = res.get("result") or []
+    items = []
+    for entry in entries:
+        eid = str(entry.get("entity_id", ""))
+        if domain and not eid.startswith(f"{domain.strip().lower()}."):
+            continue
+        items.append({
+            "entity_id": eid,
+            "name": entry.get("name"),
+            "area_id": entry.get("area_id"),
+            "disabled_by": entry.get("disabled_by"),
+            "platform": entry.get("platform"),
+        })
+    return {"count": len(items[:limit]), "total": len(items), "entities": items[:limit]}
+
+
+def update_entity(params: dict) -> dict:
+    entity_id = str(params.get("entity_id", "")).strip().lower()
+    if not ENTITY_ID_RE.match(entity_id):
+        return {"error": "'entity_id' is required and must look like 'light.kitchen'."}
+    fields: dict[str, Any] = {"entity_id": entity_id}
+    if "name" in params:
+        name = str(params["name"]).strip()
+        fields["name"] = name or None
+    if "area_id" in params:
+        area = str(params["area_id"]).strip()
+        if area:
+            resolved = resolve_area(area)
+            if resolved:
+                area = resolved["area_id"]
+            elif get_areas_registry():
+                return {"error": area_lookup_error(area)}
+        fields["area_id"] = area or None
+    if "disabled" in params:
+        fields["disabled_by"] = "user" if params["disabled"] else None
+    if len(fields) == 1:
+        return {"error": "Nothing to update: pass at least one of 'name', 'area_id', 'disabled'."}
+    res = ha_ws_call("config/entity_registry/update", **fields)
+    if err := _api_error(res):
+        return {"error": err}
+    return {"updated": entity_id, "entry": res.get("result")}
+
+
+def _supervisor_data(res: Any) -> dict:
+    if err := _api_error(res):
+        return {"error": err}
+    if isinstance(res, dict) and res.get("result") == "ok":
+        return {"data": res.get("data")}
+    if isinstance(res, dict) and res.get("result") not in (None, "ok"):
+        return {"error": f"Supervisor error: {res.get('message', res)}"}
+    return {"data": res}
+
+
+def host_reboot() -> dict:
+    return _supervisor_data(supervisor_api_call("host/reboot", method="POST", data={}))
+
+
+def create_backup(name: str | None = None) -> dict:
+    payload: dict[str, Any] = {"compressed": True}
+    if name:
+        payload["name"] = name
+    return _supervisor_data(supervisor_api_call("backups/new/full", method="POST", data=payload))
+
+
+def list_backups() -> dict:
+    res = _supervisor_data(supervisor_api_call("backups", method="GET"))
+    if err := _api_error(res):
+        return {"error": err}
+    backups = (res.get("data") or {}).get("backups", [])
+    return {
+        "count": len(backups),
+        "backups": [
+            {"slug": b.get("slug"), "name": b.get("name"), "date": b.get("date"), "size_mb": b.get("size")}
+            for b in backups
+        ],
+    }
 
 
 def _http_response(status: bytes, payload: dict) -> bytes:
@@ -603,6 +1023,13 @@ async def _send_welcome_announcement(session) -> None:
 def install_ha_tools() -> None:
     """Register Home Assistant tools in COMMAND_SPECS, hook Executor.run, Service.run, and LinkSession."""
 
+    # Close the SDK's default command surface: this add-on must only expose
+    # Home Assistant tools. system.run/file.* would give shell and file access
+    # inside the container (including /data credentials). device.health is
+    # kept: it is a parameterless, read-only /proc status report.
+    for sdk_command in ("system.run", "file.read", "file.write"):
+        COMMAND_SPECS.pop(sdk_command, None)
+
     # 1. homeassistant.call_service
     COMMAND_SPECS["homeassistant.call_service"] = {
         "description": (
@@ -802,6 +1229,196 @@ def install_ha_tools() -> None:
             },
         },
         "timeout_ms": 15000,
+    }
+
+    # 11. homeassistant.list_automations
+    COMMAND_SPECS["homeassistant.list_automations"] = {
+        "description": "List all automations with their config IDs, aliases, state and last trigger time.",
+        "optional": {},
+        "timeout_ms": 15000,
+    }
+
+    # 12. homeassistant.get_automation
+    COMMAND_SPECS["homeassistant.get_automation"] = {
+        "description": "Read the full configuration of one automation by its config ID.",
+        "required": {
+            "id": {"type": "string", "description": "Automation config ID (from list_automations)."},
+        },
+        "timeout_ms": 10000,
+    }
+
+    # 13. homeassistant.set_automation
+    COMMAND_SPECS["homeassistant.set_automation"] = {
+        "description": (
+            "Create or replace an automation's configuration. Home Assistant validates on save; "
+            "the saved config is read back and check_config runs afterwards. Show the user a diff "
+            "and get their confirmation before overwriting an existing automation."
+        ),
+        "required": {
+            "config": {
+                "type": "object",
+                "description": "Automation config object with alias, trigger and action (HA automation YAML as JSON).",
+            },
+        },
+        "optional": {
+            "id": {
+                "type": "string",
+                "description": "Config ID to create/replace. Omit to generate one from the alias.",
+            },
+        },
+        "timeout_ms": 30000,
+    }
+
+    # 14. homeassistant.delete_automation
+    COMMAND_SPECS["homeassistant.delete_automation"] = {
+        "description": (
+            "Delete an automation permanently. Destructive: only call with confirmed=true "
+            "after the user explicitly agrees."
+        ),
+        "required": {
+            "id": {"type": "string", "description": "Automation config ID to delete."},
+            "confirmed": {
+                "type": "boolean",
+                "description": "Must be true, set only after the user confirms the deletion.",
+            },
+        },
+        "timeout_ms": 15000,
+    }
+
+    # 15. homeassistant.schedule_once
+    COMMAND_SPECS["homeassistant.schedule_once"] = {
+        "description": (
+            "Schedule one service call to run once in the future (e.g. turn the AC off in 5 minutes, "
+            "open the garage at 22:00). Creates a one-shot HA automation that runs locally even if "
+            "this conversation ends, then disables itself. Returns the schedule ID for cancelling."
+        ),
+        "required": {
+            "domain": {"type": "string", "description": "Service domain, e.g. 'climate', 'cover', 'light'."},
+            "service": {"type": "string", "description": "Service name, e.g. 'turn_off', 'open_cover'."},
+        },
+        "optional": {
+            "delay_minutes": {"type": "number", "description": "Run after this many minutes (e.g. 5)."},
+            "at_datetime": {
+                "type": "string",
+                "description": "Run at this ISO 8601 datetime, e.g. '2026-12-07T22:00:00+11:00'. Naive times use HA's time zone.",
+            },
+            "entity_id": {"type": "string", "description": "Target entity ID."},
+            "area_id": {"type": "string", "description": "Target area name or ID."},
+            "target": {"type": "object", "description": "Target object, e.g. {'entity_id': 'climate.living_room'}."},
+            "service_data": {"type": "object", "description": "Extra service parameters."},
+            "label": {"type": "string", "description": "Human-readable label for the schedule."},
+        },
+        "timeout_ms": 30000,
+    }
+
+    # 16. homeassistant.list_scheduled
+    COMMAND_SPECS["homeassistant.list_scheduled"] = {
+        "description": (
+            "List pending one-shot schedules created by schedule_once. Schedules that already ran "
+            "are cleaned up and reported as executed."
+        ),
+        "optional": {},
+        "timeout_ms": 15000,
+    }
+
+    # 17. homeassistant.cancel_scheduled
+    COMMAND_SPECS["homeassistant.cancel_scheduled"] = {
+        "description": "Cancel a pending one-shot schedule by its ID (from schedule_once or list_scheduled).",
+        "required": {
+            "id": {"type": "string", "description": "Schedule ID starting with 'muse_once_'."},
+        },
+        "timeout_ms": 15000,
+    }
+
+    # 18. homeassistant.restart_core
+    COMMAND_SPECS["homeassistant.restart_core"] = {
+        "description": (
+            "Restart Home Assistant Core and wait until the API answers again. Destructive: "
+            "only call with confirmed=true after the user explicitly agrees."
+        ),
+        "required": {
+            "confirmed": {
+                "type": "boolean",
+                "description": "Must be true, set only after the user confirms the restart.",
+            },
+        },
+        "timeout_ms": 90000,
+    }
+
+    # 19. homeassistant.get_status
+    COMMAND_SPECS["homeassistant.get_status"] = {
+        "description": "Home Assistant status: version, config check result, and the tail of the error log.",
+        "optional": {
+            "log_lines": {"type": "integer", "description": "Error-log lines to include (1-200, default 50)."},
+        },
+        "timeout_ms": 30000,
+    }
+
+    # 20. homeassistant.list_entity_registry
+    COMMAND_SPECS["homeassistant.list_entity_registry"] = {
+        "description": "List entity-registry entries (entity ID, custom name, area, disabled state, platform).",
+        "optional": {
+            "domain": {"type": "string", "description": "Restrict to one domain, e.g. 'light'."},
+            "limit": {"type": "integer", "description": "Maximum entries to return (1-500, default 100)."},
+        },
+        "timeout_ms": 20000,
+    }
+
+    # 21. homeassistant.update_entity
+    COMMAND_SPECS["homeassistant.update_entity"] = {
+        "description": (
+            "Edit an entity's registry entry: rename it, move it to an area, or disable/enable it. "
+            "Pass an empty string for name/area_id to clear them."
+        ),
+        "required": {
+            "entity_id": {"type": "string", "description": "Entity ID, e.g. 'light.kitchen'."},
+        },
+        "optional": {
+            "name": {"type": "string", "description": "New custom name (empty string clears it)."},
+            "area_id": {"type": "string", "description": "Area name or ID (empty string removes the area)."},
+            "disabled": {"type": "boolean", "description": "True disables the entity, false enables it."},
+        },
+        "timeout_ms": 20000,
+    }
+
+    # 22. homeassistant.host_reboot
+    COMMAND_SPECS["homeassistant.host_reboot"] = {
+        "description": (
+            "Reboot the Home Assistant host machine via the Supervisor. Destructive: only call "
+            "with confirmed=true after the user explicitly agrees."
+        ),
+        "required": {
+            "confirmed": {
+                "type": "boolean",
+                "description": "Must be true, set only after the user confirms the reboot.",
+            },
+        },
+        "timeout_ms": 30000,
+    }
+
+    # 23. homeassistant.create_backup
+    COMMAND_SPECS["homeassistant.create_backup"] = {
+        "description": (
+            "Create a full Home Assistant backup via the Supervisor. Only call with confirmed=true "
+            "after the user explicitly agrees."
+        ),
+        "required": {
+            "confirmed": {
+                "type": "boolean",
+                "description": "Must be true, set only after the user confirms creating the backup.",
+            },
+        },
+        "optional": {
+            "name": {"type": "string", "description": "Backup name."},
+        },
+        "timeout_ms": 60000,
+    }
+
+    # 24. homeassistant.list_backups
+    COMMAND_SPECS["homeassistant.list_backups"] = {
+        "description": "List existing Home Assistant backups (slug, name, date, size).",
+        "optional": {},
+        "timeout_ms": 20000,
     }
 
     original_run = Executor.run
@@ -1071,7 +1688,101 @@ def install_ha_tools() -> None:
                 return error(res["error"])
             return ok({"rendered": res})
 
-        return original_run(self, command, params, timeout_ms)
+        if command == "homeassistant.list_automations":
+            res = list_automations()
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.get_automation":
+            automation_id = _validate_automation_id(params.get("id"))
+            if not automation_id:
+                return error("'id' is required and must be a valid automation config ID.")
+            res = get_automation(automation_id)
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.set_automation":
+            config = params.get("config")
+            if not isinstance(config, dict):
+                return error("'config' is required and must be an object.")
+            automation_id = _validate_automation_id(params.get("id"))
+            if params.get("id") and not automation_id:
+                return error(f"'{params.get('id')}' is not a valid automation config ID.")
+            if not automation_id:
+                slug = re.sub(r"[^a-z0-9]+", "_", str(config.get("alias", "")).lower()).strip("_")
+                automation_id = slug or f"muse_{int(time.time())}"
+            res = set_automation(automation_id, config)
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.delete_automation":
+            if refusal := _require_confirmed(params, "delete_automation"):
+                return error(refusal)
+            automation_id = _validate_automation_id(params.get("id"))
+            if not automation_id:
+                return error("'id' is required and must be a valid automation config ID.")
+            res = delete_automation(automation_id)
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.schedule_once":
+            res = schedule_once(params)
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.list_scheduled":
+            res = list_scheduled()
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.cancel_scheduled":
+            res = cancel_scheduled(str(params.get("id", "")))
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.restart_core":
+            if refusal := _require_confirmed(params, "restart_core"):
+                return error(refusal)
+            res = restart_core()
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.get_status":
+            try:
+                log_lines = min(max(int(params.get("log_lines", 50)), 1), 200)
+            except (ValueError, TypeError):
+                log_lines = 50
+            res = get_status(log_lines)
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.list_entity_registry":
+            try:
+                limit = min(max(int(params.get("limit", 100)), 1), 500)
+            except (ValueError, TypeError):
+                limit = 100
+            res = list_entity_registry(params.get("domain"), limit)
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.update_entity":
+            res = update_entity(params)
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.host_reboot":
+            if refusal := _require_confirmed(params, "host_reboot"):
+                return error(refusal)
+            res = host_reboot()
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.create_backup":
+            if refusal := _require_confirmed(params, "create_backup"):
+                return error(refusal)
+            res = create_backup(str(params["name"]).strip() if params.get("name") else None)
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        if command == "homeassistant.list_backups":
+            res = list_backups()
+            return error(res["error"]) if _api_error(res) else ok(res)
+
+        # Command surface is closed: only the read-only, parameterless
+        # device.health may fall through to the SDK executor. Everything else
+        # (system.run, file.read, file.write, unknown commands) is refused.
+        if command == "device.health":
+            return original_run(self, command, params, timeout_ms)
+        return error(
+            f"Command '{command}' is not available. This add-on only exposes homeassistant.* tools."
+        )
 
     Executor.run = patched_run
     log.info("Installed Home Assistant Phase 2 tool handlers in Executor.")

@@ -6,3 +6,13 @@ __pycache__/
 .vscode/
 *.swp
 options.json
+
+# Fork addition: keep local runtime credentials out of source control.
+.env
+.env.*
+secrets.yaml
+identity.json
+pairing.json
+sdk_token
+muse-sdk-token.txt
+notify_token

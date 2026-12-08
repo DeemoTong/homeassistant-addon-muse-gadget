@@ -1,8 +1,9 @@
+# Modified in the DeemoTong v1.3.2 fork of Josh Archer's Muse Gadget add-on.
 name: "Muse Gadget"
 slug: "muse_gadget"
 description: "Bridge Meta Muse personal AI agent to Home Assistant using the Muse Gadget SDK"
-version: "1.2.1"
-url: "https://github.com/Josh-Archer/homeassistant-addon-muse-gadget"
+version: "1.3.2"
+url: "https://github.com/DeemoTong/homeassistant-addon-muse-gadget"
 arch:
   - aarch64
   - amd64
@@ -12,6 +13,8 @@ boot: auto
 host_dbus: true
 bluetooth: true
 homeassistant_api: true
+hassio_api: true
+hassio_role: manager
 ports:
   8099/tcp: 8099
 ports_description:
@@ -21,20 +24,24 @@ options:
   ha_url: "http://supervisor/core/api"
   ha_token: ""
   pairing_json: ""
+  identity_json: ""
   notify_token: ""
   allowed_domains: []
   blocked_domains:
     - lock
     - alarm_control_panel
     - hassio
+    - shell_command
+    - rest_command
   blocked_services:
     - homeassistant.stop
     - homeassistant.restart
 schema:
-  sdk_token: str
+  sdk_token: password
   ha_url: str?
   ha_token: password?
   pairing_json: password?
+  identity_json: password?
   notify_token: password?
   allowed_domains:
     - str

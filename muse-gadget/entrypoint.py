@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Modified in the DeemoTong v1.3.2 fork of Josh Archer's Muse Gadget add-on.
 """Entrypoint for the Home Assistant Muse Gadget Add-on.
 
 Manages token loading from add-on options, persistent state in /data,
@@ -25,6 +26,7 @@ log = logging.getLogger("musegadget.entrypoint")
 OPTIONS_FILE = Path("/data/options.json")
 STATE_DIR = Path("/data")
 PAIRING_FILE = STATE_DIR / "pairing.json"
+IDENTITY_FILE = STATE_DIR / "identity.json"
 NOTIFY_TOKEN_FILE = STATE_DIR / "notify_token"
 
 # Add-on list options forwarded to ha_bridge as comma-separated environment variables.
@@ -72,6 +74,38 @@ def export_scoping_options(options: dict) -> None:
             os.environ[env_name] = ",".join(str(v).strip() for v in value if str(v).strip())
 
 
+def import_json_option(
+    options: dict,
+    option_name: str,
+    dest: Path,
+    required_keys: tuple[str, ...] = (),
+) -> bool:
+    """Import a JSON state file from an add-on option, once. Returns True if imported.
+
+    Never overwrites an existing state file: pairing/identity on disk always
+    wins over the option, so a stale paste cannot clobber a live pairing.
+    """
+    raw = str(options.get(option_name) or "").strip()
+    if not raw or dest.exists():
+        return False
+    try:
+        parsed = json.loads(raw)
+    except Exception as exc:
+        log.warning("Could not parse '%s' option: %s", option_name, exc)
+        return False
+    if not isinstance(parsed, dict) or not parsed:
+        log.warning("'%s' option is not a JSON object; not importing %s.", option_name, dest.name)
+        return False
+    missing = [k for k in required_keys if k not in parsed]
+    if missing:
+        log.warning("'%s' option is missing %s; not importing %s.", option_name, missing, dest.name)
+        return False
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(parsed, f, indent=2)
+    return True
+
+
 def main() -> int:
     log.info("Starting Home Assistant Muse Gadget Add-on...")
 
@@ -105,10 +139,12 @@ def main() -> int:
     notify_token = resolve_notify_token(options)
     os.environ["MUSE_NOTIFY_TOKEN"] = notify_token
     if not str(options.get("notify_token") or "").strip():
+        # Never log the token itself: add-on logs are widely visible, and the
+        # token grants the ability to inject messages into the Muse chat.
         log.info("------------------------------------------------------------------")
-        log.info(" POST /notify on port 8099 requires this header from Home Assistant:")
-        log.info("   Authorization: Bearer %s", notify_token)
-        log.info(" Set the 'notify_token' option to choose your own token.")
+        log.info(" POST /notify on port 8099 requires an Authorization: Bearer header.")
+        log.info(" A token was generated and stored at %s (mode 0600).", NOTIFY_TOKEN_FILE)
+        log.info(" Set the 'notify_token' option to choose your own token instead.")
         log.info("------------------------------------------------------------------")
 
     # Install custom Home Assistant tools into COMMAND_SPECS & Executor
@@ -118,20 +154,27 @@ def main() -> int:
     except Exception as exc:
         log.exception("Failed to install Home Assistant tools: %s", exc)
 
-    # Check for direct pairing credentials injection from add-on options
-    pairing_json_opt = options.get("pairing_json", "").strip()
-    if pairing_json_opt and not PAIRING_FILE.exists():
-        try:
-            parsed = json.loads(pairing_json_opt)
-            if "access_token" in parsed and "refresh_token" in parsed:
-                with open(PAIRING_FILE, "w", encoding="utf-8") as f:
-                    json.dump(parsed, f, indent=2)
-                log.info("==================================================================")
-                log.info(" [CREDENTIALS IMPORTED] Successfully loaded pairing.json from Add-on Config!")
-                log.info(" Skipping Bluetooth LE setup.")
-                log.info("==================================================================")
-        except Exception as exc:
-            log.warning("Could not parse 'pairing_json' option: %s", exc)
+    # Check for direct pairing credentials injection from add-on options.
+    # Device tokens in pairing.json are minted for a specific node identity,
+    # so a pairing produced on another machine must travel with its
+    # identity.json; importing one without the other can fail registration.
+    pairing_opt = str(options.get("pairing_json") or "").strip()
+    identity_opt = str(options.get("identity_json") or "").strip()
+    if bool(pairing_opt) != bool(identity_opt):
+        log.warning(
+            "Only one of pairing_json/identity_json is set. If this pairing was "
+            "produced on another machine, paste BOTH identity.json and "
+            "pairing.json from that machine; tokens are bound to the identity."
+        )
+    if import_json_option(options, "identity_json", IDENTITY_FILE):
+        log.info("==================================================================")
+        log.info(" [IDENTITY IMPORTED] Successfully loaded identity.json from Add-on Config!")
+        log.info("==================================================================")
+    if import_json_option(options, "pairing_json", PAIRING_FILE, ("access_token", "refresh_token")):
+        log.info("==================================================================")
+        log.info(" [CREDENTIALS IMPORTED] Successfully loaded pairing.json from Add-on Config!")
+        log.info(" Skipping Bluetooth LE setup.")
+        log.info("==================================================================")
 
     # Check pairing state
     if not PAIRING_FILE.exists():

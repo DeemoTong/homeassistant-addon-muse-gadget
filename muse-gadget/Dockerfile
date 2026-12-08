@@ -1,3 +1,4 @@
+# Modified in the DeemoTong v1.3.2 fork of Josh Archer's Muse Gadget add-on.
 # Debian 13 ships OpenSSL 3.5, so the Muse SDK's TLS to api.muse.ai offers the hybrid
 # post-quantum key exchange X25519MLKEM768 first. Debian 12 has OpenSSL 3.0, which has none.
 FROM debian:trixie-slim
@@ -27,7 +28,8 @@ RUN useradd -m -s /bin/bash muse
 # and ble_patch.py hook SDK internals, so upgrades must be deliberate.
 ARG MUSE_SDK_REF=440e06ff7122a902e552e0590cbfcf093881b34c
 RUN pip3 install --break-system-packages \
-    "git+https://github.com/facebookincubator/muse-gadget-sdk.git@${MUSE_SDK_REF}#subdirectory=linux"
+    "git+https://github.com/facebookincubator/muse-gadget-sdk.git@${MUSE_SDK_REF}#subdirectory=linux" \
+    "websockets==15.0.1"
 
 # Add-on version, passed by the Home Assistant Supervisor at build time
 ARG BUILD_VERSION=dev

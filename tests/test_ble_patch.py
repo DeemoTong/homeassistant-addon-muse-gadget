@@ -1,14 +1,17 @@
+# Modified in the DeemoTong v1.3.2 fork of Josh Archer's Muse Gadget add-on.
 """Unit tests for BLE patch missing-adapter diagnostics and backoff."""
 
 from __future__ import annotations
 
+import json
 import logging
 import signal
 import sys
 import unittest
 from io import StringIO
 from pathlib import Path
-from unittest.mock import MagicMock, mock_open, patch
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
 
 # unittest has no per-test timeout. SIGALRM fails a hung main() (the service
 # loop retries forever) instead of holding the CI job until the job timeout.
@@ -261,36 +264,40 @@ class TestEntrypointMissingAdapter(unittest.TestCase):
 
     @patch("entrypoint.time.sleep")
     @patch("entrypoint.load_options")
-    @patch("entrypoint.PAIRING_FILE")
-    @patch("entrypoint.OPTIONS_FILE")
     def test_entrypoint_skips_adapter_check_when_pairing_json_option_set(
-        self, mock_options_file, mock_pairing_file, mock_load_options, mock_sleep
+        self, mock_load_options, mock_sleep
     ):
-        """When pairing_json option is set and pairing.json doesn't exist yet,
-        it gets imported and adapter check should be skipped."""
+        """Import the paired state before checking for a Bluetooth adapter."""
         from entrypoint import main
 
-        mock_load_options.side_effect = [
-            {"sdk_token": "mgst_test123", "pairing_json": '{"access_token": "test", "refresh_token": "test"}'},
-        ]
-        # Configure Path mocks for the specific file objects used in entrypoint.py
-        mock_options_file.exists.return_value = True
-        # PAIRING_FILE.exists() calls:
-        # 1. import check: file not written yet
-        # 2. pairing-mode check and the post-pair check: import succeeded
-        mock_pairing_file.exists.side_effect = [False, True, True, True, True]
+        pairing = {"access_token": "test", "refresh_token": "test"}
+        identity = {"node_id": "test-node"}
+        mock_load_options.return_value = {
+            "sdk_token": "mgst_test123",
+            "notify_token": "test-notify-token",
+            "pairing_json": json.dumps(pairing),
+            "identity_json": json.dumps(identity),
+        }
+        with TemporaryDirectory() as directory:
+            data = Path(directory)
+            pairing_file = data / "pairing.json"
+            identity_file = data / "identity.json"
+            with (
+                patch("entrypoint.STATE_DIR", data),
+                patch("entrypoint.PAIRING_FILE", pairing_file),
+                patch("entrypoint.IDENTITY_FILE", identity_file),
+                patch("ble_patch.apply_ble_patches") as mock_apply,
+                patch("musegadget.cli.cmd_run", return_value=0) as mock_run,
+            ):
+                rc = main()
 
-        with patch("ble_patch.apply_ble_patches", side_effect=RuntimeError("no Bluetooth adapter found")) as mock_apply:
-            with patch("entrypoint.open", mock_open()) as mocked_open:
-                with patch("entrypoint.json.dump") as mock_dump:
-                    with patch("musegadget.cli.cmd_run", return_value=0) as mock_run:
-                        rc = main()
+            self.assertEqual(json.loads(pairing_file.read_text(encoding="utf-8")), pairing)
+            self.assertEqual(json.loads(identity_file.read_text(encoding="utf-8")), identity)
+            self.assertEqual(pairing_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(identity_file.stat().st_mode & 0o777, 0o600)
 
-        # pairing_json is imported, then the adapter check is skipped and the
-        # service start is reached. apply_ble_patches would have exited if called.
-        mocked_open.assert_called_once_with(mock_pairing_file, "w", encoding="utf-8")
-        mock_dump.assert_called_once()
         mock_apply.assert_not_called()
+        mock_sleep.assert_not_called()
         self._assert_proceeded_to_service(mock_run, rc)
 
 
