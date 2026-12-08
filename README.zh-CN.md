@@ -4,7 +4,7 @@
 
 把 Home Assistant 接入 Meta Muse，在 Muse 聊天中查询设备状态、按房间控制家电、查看家庭用电，或接收 Home Assistant 自动化发出的通知。
 
-本项目由 DeemoTong 维护，派生自 [Josh Archer 的 Muse Gadget 加载项](https://github.com/Josh-Archer/homeassistant-addon-muse-gadget)，使用开源的 [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)。
+本项目由 DeemoTong 独立维护，基于 [Josh Archer 的 Muse Gadget 加载项](https://github.com/Josh-Archer/homeassistant-addon-muse-gadget) 开发，使用开源的 [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk)。
 
 [![在 Home Assistant 中添加 Muse Gadget 仓库](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FDeemoTong%2Fhomeassistant-addon-muse-gadget)
 
